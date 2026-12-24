@@ -429,9 +429,9 @@ pub fn render_overview(
                             s.tab_storage_net,
                             Some(
                                 format!(
-                                    "R {}  W {}",
-                                    format_rate(snapshot.disk_read_bytes_per_sec),
-                                    format_rate(snapshot.disk_write_bytes_per_sec),
+                                    "↓ {}  ↑ {}",
+                                    format_rate(snapshot.total_net_rx_per_sec),
+                                    format_rate(snapshot.total_net_tx_per_sec),
                                 )
                                 .into(),
                             ),
@@ -449,6 +449,43 @@ pub fn render_overview(
                             px(140.),
                             cx,
                         ))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .pt_1()
+                                .border_t_1()
+                                .border_color(theme.border.opacity(0.45))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(theme.muted_foreground)
+                                        .child(s.disk_volumes),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .max_w(relative(0.65))
+                                        .truncate()
+                                        .text_right()
+                                        .text_xs()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!(
+                                            "{} {} · {} {}",
+                                            s.disk_read,
+                                            format_rate(snapshot.disk_read_bytes_per_sec),
+                                            s.disk_write,
+                                            format_rate(snapshot.disk_write_bytes_per_sec),
+                                        )),
+                                ),
+                        )
                         .child(disk_strip),
                 )
                 .child(

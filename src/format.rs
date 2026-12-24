@@ -41,6 +41,26 @@ pub fn format_rate(bytes_per_sec: f64) -> String {
     }
 }
 
+/// Formats a compact byte-per-second throughput rate for tight badges (e.g. `1.2M/s`, `84K/s`).
+pub fn format_rate_compact(bytes_per_sec: f64) -> String {
+    let clamped = bytes_per_sec.max(0.0);
+    if clamped < 1024.0 {
+        return format!("{clamped:.0}B/s");
+    }
+    const UNITS: [&str; 4] = ["K/s", "M/s", "G/s", "T/s"];
+    let mut value = clamped / 1024.0;
+    let mut idx = 0;
+    while value >= 1024.0 && idx < UNITS.len() - 1 {
+        value /= 1024.0;
+        idx += 1;
+    }
+    if value >= 10.0 {
+        format!("{value:.0}{}", UNITS[idx])
+    } else {
+        format!("{value:.1}{}", UNITS[idx])
+    }
+}
+
 /// Formats a duration in seconds as `Xd Xh`, `Xh Xm`, `Xm Xs`, or `Xs`.
 pub fn format_duration(secs: u64) -> String {
     let days = secs / 86_400;
@@ -203,6 +223,9 @@ mod tests {
         assert_eq!(format_rate(500.0), "500 B/s");
         assert_eq!(format_rate(2048.0), "2.0 KiB/s");
         assert_eq!(format_rate(5.5 * 1024.0 * 1024.0), "5.5 MiB/s");
+        assert_eq!(format_rate_compact(0.0), "0B/s");
+        assert_eq!(format_rate_compact(85.0 * 1024.0), "85K/s");
+        assert_eq!(format_rate_compact(1.4 * 1024.0 * 1024.0), "1.4M/s");
     }
 
     #[test]

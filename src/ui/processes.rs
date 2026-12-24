@@ -3,7 +3,7 @@
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
+use gpui_kit::component::scroll::{ScrollableElement as _, ScrollableMask, Scrollbar};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, h_resizable, resizable_panel,
     v_flex, v_virtual_list,
@@ -25,10 +25,17 @@ use crate::ui::cards::{card, card_header, key_value_row, usage_color};
 
 pub const PROCESS_ROW_HEIGHT: Pixels = px(30.);
 
-const COL_NAME_MIN_W: Pixels = px(130.);
+#[derive(Clone, Copy)]
+struct ColResizeDrag(ProcessColumn);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProcessColumn {
+impl Render for ColResizeDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ProcessColumn {
     Name,
     Cpu,
     CpuTime,
@@ -254,28 +261,41 @@ impl ProcessColumn {
         }
     }
 
-    fn width(self) -> Option<Pixels> {
+    pub(crate) fn default_width(self) -> Pixels {
         match self {
-            Self::Name => None,
-            Self::Cpu => Some(px(60.)),
-            Self::CpuTime => Some(px(66.)),
-            Self::Threads => Some(px(46.)),
-            Self::IdleWakeups | Self::IntWakeups => Some(px(62.)),
-            Self::Csw => Some(px(60.)),
-            Self::State => Some(px(48.)),
-            Self::Memory | Self::RealMem | Self::PeakMem | Self::VirtualMem => Some(px(72.)),
-            Self::Faults => Some(px(56.)),
-            Self::EnergyImpact => Some(px(62.)),
-            Self::EnergyPower => Some(px(66.)),
-            Self::BilledEnergy => Some(px(66.)),
-            Self::DiskReadRate | Self::DiskWriteRate => Some(px(70.)),
-            Self::DiskReadTotal | Self::DiskWriteTotal | Self::DiskLogicalWrites => Some(px(72.)),
-            Self::NetRxRate | Self::NetTxRate => Some(px(70.)),
-            Self::NetRxBytes | Self::NetTxBytes => Some(px(74.)),
-            Self::NetRxPackets | Self::NetTxPackets => Some(px(60.)),
-            Self::Pid => Some(px(52.)),
-            Self::User => Some(px(74.)),
-            Self::Kind => Some(px(48.)),
+            Self::Name => px(200.),
+            Self::Cpu => px(66.),
+            Self::CpuTime => px(74.),
+            Self::Threads => px(54.),
+            Self::IdleWakeups | Self::IntWakeups => px(74.),
+            Self::Csw => px(68.),
+            Self::State => px(56.),
+            Self::Memory | Self::RealMem | Self::PeakMem | Self::VirtualMem => px(82.),
+            Self::Faults => px(64.),
+            Self::EnergyImpact => px(72.),
+            Self::EnergyPower | Self::BilledEnergy => px(76.),
+            Self::DiskReadRate | Self::DiskWriteRate => px(78.),
+            Self::DiskReadTotal | Self::DiskWriteTotal | Self::DiskLogicalWrites => px(84.),
+            Self::NetRxRate | Self::NetTxRate => px(78.),
+            Self::NetRxBytes | Self::NetTxBytes => px(84.),
+            Self::NetRxPackets | Self::NetTxPackets => px(68.),
+            Self::Pid => px(60.),
+            Self::User => px(88.),
+            Self::Kind => px(56.),
+        }
+    }
+
+    pub(crate) fn min_width(self) -> Pixels {
+        match self {
+            Self::Name => px(80.),
+            _ => px(44.),
+        }
+    }
+
+    pub(crate) fn max_width(self) -> Pixels {
+        match self {
+            Self::Name => px(560.),
+            _ => px(280.),
         }
     }
 
@@ -283,18 +303,18 @@ impl ProcessColumn {
         !matches!(self, Self::Name | Self::User | Self::Kind | Self::State)
     }
 
-    fn render_cell(self, row: &ProcessRow, s: &'static Strings, cx: &App) -> Div {
+    fn render_cell(self, row: &ProcessRow, width: Pixels, s: &'static Strings, cx: &App) -> Div {
         let theme = cx.theme();
         let proc = &row.info;
         let mono = theme.mono_font_family.clone();
 
-        let base = match self.width() {
-            Some(w) => div().w(w).flex_shrink_0(),
-            None => div().flex_1().min_w(COL_NAME_MIN_W),
-        }
-        .px_1p5()
-        .truncate()
-        .text_xs();
+        let base = div()
+            .w(width)
+            .flex_shrink_0()
+            .pl_1p5()
+            .pr_2p5()
+            .truncate()
+            .text_xs();
 
         match self {
             Self::Name => {
@@ -510,11 +530,21 @@ impl ProcessColumn {
     }
 }
 
+fn table_total_width(app: &RtopApp, columns: &[ProcessColumn]) -> Pixels {
+    // Include outer horizontal padding (`px_1p5` on both sides = 12px).
+    columns
+        .iter()
+        .map(|&col| app.column_width(col))
+        .fold(px(12.), |acc, w| acc + w)
+}
+
 /// Renders the Processes split-pane tab (left virtualized table + summary bar, right inspector).
 pub fn render_processes(app: &RtopApp, cx: &mut Context<RtopApp>) -> impl IntoElement {
     let s = app.locale.strings();
     let group_box = cx.theme().group_box;
     let border = cx.theme().border;
+    let columns = columns_for_preset(app.process_preset);
+    let total_width = table_total_width(app, columns);
 
     let left_panel = v_flex()
         .size_full()
@@ -522,6 +552,20 @@ pub fn render_processes(app: &RtopApp, cx: &mut Context<RtopApp>) -> impl IntoEl
         .overflow_hidden()
         .p_3()
         .gap_2()
+        .on_drag_move::<ColResizeDrag>(cx.listener(
+            |this, e: &DragMoveEvent<ColResizeDrag>, _, cx| {
+                let col = e.drag(cx).0;
+                this.update_col_resize(col, e.event.position.x, cx);
+            },
+        ))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.finish_col_resize(cx)),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.finish_col_resize(cx)),
+        )
         .child(render_toolbar(app, s, cx))
         .child(
             v_flex()
@@ -534,7 +578,7 @@ pub fn render_processes(app: &RtopApp, cx: &mut Context<RtopApp>) -> impl IntoEl
                 .border_color(border)
                 .rounded_xl()
                 .overflow_hidden()
-                .child(render_table_header(app, s, cx))
+                .child(render_table_header(app, columns, total_width, s, cx))
                 .child(render_virtual_rows(app, cx))
                 .child(render_summary_footer(app, s, cx)),
         );
@@ -705,26 +749,33 @@ fn render_toolbar(app: &RtopApp, s: &'static Strings, cx: &mut Context<RtopApp>)
         )
 }
 
-fn render_table_header(app: &RtopApp, s: &'static Strings, cx: &mut Context<RtopApp>) -> Div {
+fn render_table_header(
+    app: &RtopApp,
+    columns: &[ProcessColumn],
+    total_width: Pixels,
+    s: &'static Strings,
+    cx: &mut Context<RtopApp>,
+) -> impl IntoElement {
     let fg = cx.theme().foreground;
     let muted_fg = cx.theme().muted_foreground;
     let table_head = cx.theme().table_head;
     let border = cx.theme().border;
-    let columns = columns_for_preset(app.process_preset);
+    let primary = cx.theme().primary;
 
-    let mut header = h_flex()
-        .w_full()
-        .min_w_0()
-        .overflow_hidden()
+    let mut header_row = h_flex()
+        .w(total_width)
+        .min_w_full()
+        .flex_shrink_0()
         .items_center()
-        .bg(table_head)
-        .border_b_1()
-        .border_color(border)
         .px_1p5();
 
-    for &col in columns {
+    for (col_idx, &col) in columns.iter().enumerate() {
         let sort_key = col.sort_key();
         let active = sort_key == app.sort_key;
+        let col_w = app.column_width(col);
+        let is_resizing = app
+            .proc_resizing_col
+            .is_some_and(|(active_col, _, _)| active_col == col);
         let arrow = if active {
             match app.sort_order {
                 SortOrder::Asc => " ↑",
@@ -733,16 +784,26 @@ fn render_table_header(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
         } else {
             ""
         };
-        let mut cell = h_flex()
+        let divider_color = if is_resizing {
+            primary
+        } else {
+            border.opacity(0.6)
+        };
+
+        let sort_area = h_flex()
             .id(col.id())
-            .items_center()
+            .flex_1()
+            .min_w_0()
             .overflow_hidden()
-            .px_1p5()
+            .items_center()
+            .pl_1p5()
+            .pr_2p5()
             .py_1p5()
             .text_xs()
             .font_semibold()
             .text_color(if active { fg } else { muted_fg })
             .cursor_pointer()
+            .when(col.align_right(), |el| el.justify_end())
             .hover(move |el| el.text_color(fg))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_sort(sort_key, cx);
@@ -754,18 +815,66 @@ fn render_table_header(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
                     .child(format!("{}{arrow}", col.label(s))),
             );
 
-        if let Some(w) = col.width() {
-            cell = cell.w(w).flex_shrink_0();
-        } else {
-            cell = cell.flex_1().min_w(COL_NAME_MIN_W);
-        }
-        if col.align_right() {
-            cell = cell.justify_end();
-        }
-        header = header.child(cell);
+        let resize_handle = div()
+            .id(("col-resize", col_idx))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(px(7.))
+            .flex()
+            .items_center()
+            .justify_end()
+            .pr(px(1.))
+            .occlude()
+            .cursor_col_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if e.click_count == 2 {
+                        this.reset_col_width(col, cx);
+                    } else {
+                        this.start_col_resize(col, e.position.x, cx);
+                    }
+                }),
+            )
+            .on_drag(ColResizeDrag(col), |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| *drag)
+            })
+            .child(
+                div()
+                    .w(if is_resizing { px(2.) } else { px(1.) })
+                    .h(px(14.))
+                    .rounded_full()
+                    .bg(divider_color)
+                    .hover(move |el| el.w(px(2.)).bg(primary)),
+            );
+
+        let cell = h_flex()
+            .relative()
+            .w(col_w)
+            .flex_shrink_0()
+            .items_center()
+            .overflow_hidden()
+            .child(sort_area)
+            .child(resize_handle);
+
+        header_row = header_row.child(cell);
     }
 
-    header
+    h_flex()
+        .id("proc-table-head-scroll")
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .overflow_x_scroll()
+        .track_scroll(&app.proc_h_scroll)
+        .bg(table_head)
+        .border_b_1()
+        .border_color(border)
+        .child(header_row)
 }
 
 fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
@@ -789,6 +898,10 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
                     let theme = cx.theme();
                     let selected_pid = this.selected_pid;
                     let columns = columns_for_preset(this.process_preset);
+                    let total_width = table_total_width(this, columns);
+                    let viewport_w = this.proc_h_scroll.bounds().size.width;
+                    let max_scroll = (total_width - viewport_w).max(px(0.));
+                    let offset_x = this.proc_h_scroll.offset().x.clamp(-max_scroll, px(0.));
 
                     range
                         .filter_map(|ix| this.process_rows.get(ix).map(|row| (ix, row)))
@@ -803,14 +916,27 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
                                 theme.transparent
                             };
 
-                            let mut line = h_flex()
+                            let mut cells = h_flex()
+                                .h_full()
+                                .w(total_width)
+                                .min_w_full()
+                                .flex_shrink_0()
+                                .items_center()
+                                .ml(offset_x)
+                                .px_1p5();
+
+                            for &col in columns {
+                                let col_w = this.column_width(col);
+                                cells = cells.child(col.render_cell(row, col_w, s, cx));
+                            }
+
+                            h_flex()
                                 .id(("proc-row", ix))
                                 .w_full()
                                 .min_w_0()
                                 .overflow_hidden()
                                 .h(PROCESS_ROW_HEIGHT)
                                 .items_center()
-                                .px_1p5()
                                 .bg(row_bg)
                                 .border_b_1()
                                 .border_color(theme.table_row_border.opacity(0.45))
@@ -824,12 +950,8 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.select_process(pid, cx);
-                                }));
-
-                            for &col in columns {
-                                line = line.child(col.render_cell(row, s, cx));
-                            }
-                            line
+                                }))
+                                .child(cells)
                         })
                         .collect()
                 },
@@ -837,7 +959,17 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
             .track_scroll(&app.proc_scroll)
             .size_full(),
         )
+        .child(ScrollableMask::new(Axis::Horizontal, &app.proc_h_scroll))
         .child(Scrollbar::vertical(&app.proc_scroll))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right(Scrollbar::width())
+                .bottom_0()
+                .h(Scrollbar::width())
+                .child(Scrollbar::horizontal(&app.proc_h_scroll).viewport_from_layout()),
+        )
 }
 
 /// Activity Monitor-style bottom summary strip aggregating live totals across processes.

@@ -9,6 +9,7 @@ mod processes;
 mod storage_net;
 mod themes;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,14 +31,14 @@ use gpui_kit::*;
 
 use crate::collector::CollectorHandle;
 use crate::config::{AppSettings, ThemePreset};
-use crate::format::{format_bytes, format_duration, format_pct, format_watts};
+use crate::format::{format_bytes, format_duration, format_pct, format_rate_compact, format_watts};
 use crate::i18n::{Locale, Strings};
 use crate::model::{
     ProcessColumnPreset, ProcessFdSummary, ProcessInfo, ProcessRow, ProcessScope, ProcessSortKey,
     SortOrder, SystemSnapshot, build_process_rows,
 };
 use crate::ui::cards::usage_color;
-use crate::ui::processes::PROCESS_ROW_HEIGHT;
+use crate::ui::processes::{PROCESS_ROW_HEIGHT, ProcessColumn};
 
 actions!(
     rtop,
@@ -242,6 +243,9 @@ pub struct RtopApp {
     pub(crate) process_rows: Vec<ProcessRow>,
     pub(crate) process_row_sizes: Rc<Vec<Size<Pixels>>>,
     pub(crate) proc_scroll: VirtualListScrollHandle,
+    pub(crate) proc_h_scroll: ScrollHandle,
+    pub(crate) proc_col_widths: HashMap<ProcessColumn, Pixels>,
+    pub(crate) proc_resizing_col: Option<(ProcessColumn, Pixels, Pixels)>,
     refresh_interval_ms: u64,
     _subscriptions: Vec<Subscription>,
     _poll_task: Task<()>,
@@ -366,6 +370,9 @@ impl RtopApp {
             process_rows: Vec::new(),
             process_row_sizes: Rc::new(Vec::new()),
             proc_scroll: VirtualListScrollHandle::new(),
+            proc_h_scroll: ScrollHandle::new(),
+            proc_col_widths: HashMap::new(),
+            proc_resizing_col: None,
             refresh_interval_ms,
             _subscriptions: vec![search_sub, activation_sub, appearance_sub],
             _poll_task: poll_task,
@@ -404,7 +411,54 @@ impl RtopApp {
             self.process_preset = preset;
             self.sort_key = preset.default_sort();
             self.sort_order = SortOrder::Desc;
+            self.proc_h_scroll.set_offset(point(px(0.), px(0.)));
             self.rebuild_process_rows();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn column_width(&self, col: ProcessColumn) -> Pixels {
+        self.proc_col_widths
+            .get(&col)
+            .copied()
+            .unwrap_or_else(|| col.default_width())
+    }
+
+    pub(crate) fn start_col_resize(
+        &mut self,
+        col: ProcessColumn,
+        origin_x: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let width = self.column_width(col);
+        self.proc_resizing_col = Some((col, origin_x, width));
+        cx.notify();
+    }
+
+    pub(crate) fn update_col_resize(
+        &mut self,
+        col: ProcessColumn,
+        current_x: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((active_col, origin_x, origin_w)) = self.proc_resizing_col
+            && active_col == col
+        {
+            let next = (origin_w + (current_x - origin_x)).clamp(col.min_width(), col.max_width());
+            self.proc_col_widths.insert(col, next);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_col_resize(&mut self, cx: &mut Context<Self>) {
+        if self.proc_resizing_col.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_col_width(&mut self, col: ProcessColumn, cx: &mut Context<Self>) {
+        self.proc_resizing_col = None;
+        if self.proc_col_widths.remove(&col).is_some() {
             cx.notify();
         }
     }
@@ -776,6 +830,13 @@ impl RtopApp {
             .map(format_watts)
             .or_else(|| snap.hardware.gpu.utilization_pct.map(format_pct))
             .unwrap_or_default();
+        let net_badge = if snap.total_net_tx_per_sec > snap.total_net_rx_per_sec
+            && snap.total_net_tx_per_sec >= 1024.0
+        {
+            format!("↑{}", format_rate_compact(snap.total_net_tx_per_sec))
+        } else {
+            format!("↓{}", format_rate_compact(snap.total_net_rx_per_sec))
+        };
         let proc_badge = snap.processes.len().to_string();
         let active_tab = self.active_tab;
 
@@ -848,6 +909,15 @@ impl RtopApp {
                     .id("nav-storage-net")
                     .icon(Icon::new(MonitorTab::StorageNet.icon()))
                     .active(active_tab == Some(MonitorTab::StorageNet))
+                    .suffix(move |_, cx| {
+                        div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(net_badge.clone())
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_or_focus_tab(MonitorTab::StorageNet, cx);
                     })),
