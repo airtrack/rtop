@@ -5,6 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::model::{SocketProto, SocketState};
+
 /// Cumulative TCP/UDP network byte and packet counters for one process.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProcessNetCounters {
@@ -23,10 +25,43 @@ impl ProcessNetCounters {
     }
 }
 
+/// Active TCP/UDP socket snapshot reported by `NetworkStatistics.framework`.
+#[derive(Debug, Clone)]
+pub struct NStatSocketEntry {
+    pub pid: u32,
+    pub process_name: String,
+    pub proto: SocketProto,
+    pub local_addr: String,
+    pub local_port: u16,
+    pub remote_addr: String,
+    pub remote_port: u16,
+    pub state: SocketState,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+struct SocketDescriptor {
+    process_name: String,
+    proto: SocketProto,
+    local_addr: String,
+    local_port: u16,
+    remote_addr: String,
+    remote_port: u16,
+    state: SocketState,
+}
+
+#[derive(Default)]
+struct SourceEntry {
+    pid: Option<u32>,
+    counts: ProcessNetCounters,
+    desc: Option<SocketDescriptor>,
+}
+
 #[derive(Default)]
 struct NetStatsState {
     /// Active TCP/UDP sources keyed by opaque `NStatSourceRef` pointer value.
-    active: HashMap<usize, (Option<u32>, ProcessNetCounters)>,
+    active: HashMap<usize, SourceEntry>,
     /// Cumulative counters preserved when sockets close while the owning process is alive.
     closed_by_pid: HashMap<u32, ProcessNetCounters>,
 }
@@ -38,22 +73,55 @@ impl NetStatsState {
     ) -> HashMap<u32, ProcessNetCounters> {
         self.closed_by_pid.retain(|pid, _| live_pids.contains(pid));
         let mut totals = self.closed_by_pid.clone();
-        for &(pid_opt, counts) in self.active.values() {
-            if let Some(pid) = pid_opt
+        for entry in self.active.values() {
+            if let Some(pid) = entry.pid
                 && live_pids.contains(&pid)
             {
-                totals.entry(pid).or_default().add_assign(counts);
+                totals.entry(pid).or_default().add_assign(entry.counts);
             }
         }
         totals
     }
 
+    fn active_sockets(&self, live_pids: &HashSet<u32>) -> Vec<NStatSocketEntry> {
+        let mut out = Vec::new();
+        for entry in self.active.values() {
+            let Some(pid) = entry.pid else {
+                continue;
+            };
+            if !live_pids.contains(&pid) {
+                continue;
+            }
+            let Some(desc) = &entry.desc else {
+                continue;
+            };
+            if desc.local_port == 0 && desc.remote_port == 0 {
+                continue;
+            }
+            out.push(NStatSocketEntry {
+                pid,
+                process_name: desc.process_name.clone(),
+                proto: desc.proto,
+                local_addr: desc.local_addr.clone(),
+                local_port: desc.local_port,
+                remote_addr: desc.remote_addr.clone(),
+                remote_port: desc.remote_port,
+                state: desc.state,
+                rx_bytes: entry.counts.rx_bytes,
+                tx_bytes: entry.counts.tx_bytes,
+            });
+        }
+        out
+    }
+
     fn remove_source(&mut self, key: usize) {
-        if let Some((Some(pid), counts)) = self.active.remove(&key) {
+        if let Some(entry) = self.active.remove(&key)
+            && let Some(pid) = entry.pid
+        {
             self.closed_by_pid
                 .entry(pid)
                 .or_default()
-                .add_assign(counts);
+                .add_assign(entry.counts);
         }
     }
 }
@@ -63,18 +131,21 @@ mod platform {
     use std::collections::{HashMap, HashSet};
     use std::ffi::{CStr, c_char, c_int, c_void};
     use std::mem::{size_of, transmute_copy};
+    use std::net::{Ipv4Addr, Ipv6Addr};
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use block2::RcBlock;
 
-    use super::{NetStatsState, ProcessNetCounters};
+    use super::{NStatSocketEntry, NetStatsState, ProcessNetCounters, SocketDescriptor};
+    use crate::model::{SocketProto, SocketState};
 
     type CFAllocatorRef = *const c_void;
     type CFTypeRef = *const c_void;
     type CFStringRef = *const c_void;
     type CFDictionaryRef = *const c_void;
+    type CFDataRef = *const c_void;
     type CFNumberRef = *const c_void;
     type DispatchQueueT = *mut c_void;
     type DispatchSemaphoreT = *mut c_void;
@@ -82,6 +153,7 @@ mod platform {
     type NStatSourceRef = *mut c_void;
 
     const K_CF_NUMBER_SINT64_TYPE: c_int = 4;
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
     const DISPATCH_TIME_NOW: u64 = 0;
     const QUERY_TIMEOUT_NS: i64 = 150_000_000;
 
@@ -97,7 +169,17 @@ mod platform {
     unsafe extern "C" {
         static kCFAllocatorDefault: CFAllocatorRef;
         fn CFGetTypeID(cf: CFTypeRef) -> usize;
+        fn CFStringGetTypeID() -> usize;
+        fn CFDataGetTypeID() -> usize;
         fn CFNumberGetTypeID() -> usize;
+        fn CFStringGetCString(
+            the_string: CFStringRef,
+            buffer: *mut c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> u8;
+        fn CFDataGetLength(the_data: CFDataRef) -> isize;
+        fn CFDataGetBytePtr(the_data: CFDataRef) -> *const u8;
         fn CFNumberGetValue(number: CFNumberRef, the_type: c_int, value_ptr: *mut c_void) -> u8;
         fn CFDictionaryGetValue(dict: CFDictionaryRef, key: *const c_void) -> *const c_void;
     }
@@ -118,6 +200,11 @@ mod platform {
         tx_bytes: usize,
         rx_packets: usize,
         tx_packets: usize,
+        process_name: Option<usize>,
+        provider: Option<usize>,
+        local: Option<usize>,
+        remote: Option<usize>,
+        tcp_state: Option<usize>,
     }
 
     struct NStatFns {
@@ -181,6 +268,11 @@ mod platform {
                 tx_bytes: unsafe { load_cf_key(handle, c"kNStatSrcKeyTxBytes")? },
                 rx_packets: unsafe { load_cf_key(handle, c"kNStatSrcKeyRxPackets")? },
                 tx_packets: unsafe { load_cf_key(handle, c"kNStatSrcKeyTxPackets")? },
+                process_name: unsafe { load_cf_key(handle, c"kNStatSrcKeyProcessName") },
+                provider: unsafe { load_cf_key(handle, c"kNStatSrcKeyProvider") },
+                local: unsafe { load_cf_key(handle, c"kNStatSrcKeyLocal") },
+                remote: unsafe { load_cf_key(handle, c"kNStatSrcKeyRemote") },
+                tcp_state: unsafe { load_cf_key(handle, c"kNStatSrcKeyTCPState") },
             };
 
             let fns = Arc::new(NStatFns {
@@ -220,13 +312,17 @@ mod platform {
                         .and_then(|v| u32::try_from(v).ok())
                         .filter(|&v| v > 0);
                     let maybe_counts = unsafe { read_counts(dict, desc_keys) };
+                    let maybe_desc = unsafe { read_socket_descriptor(dict, desc_keys) };
                     if let Ok(mut guard) = desc_state.lock() {
                         let entry = guard.active.entry(src_key).or_default();
                         if let Some(p) = pid {
-                            entry.0 = Some(p);
+                            entry.pid = Some(p);
                         }
                         if let Some(c) = maybe_counts {
-                            entry.1 = c;
+                            entry.counts = c;
+                        }
+                        if let Some(d) = maybe_desc {
+                            entry.desc = Some(d);
                         }
                     }
                 });
@@ -244,7 +340,7 @@ mod platform {
                         && let Ok(mut guard) = counts_state.lock()
                     {
                         let entry = guard.active.entry(src_key).or_default();
-                        entry.1 = counts;
+                        entry.counts = counts;
                     }
                 });
                 unsafe {
@@ -310,6 +406,17 @@ mod platform {
             self.state
                 .lock()
                 .map(|mut guard| guard.aggregate_and_prune(live_pids))
+                .unwrap_or_default()
+        }
+
+        /// Returns active TCP/UDP sockets known to `NetworkStatistics` (including system daemons).
+        pub fn sample_sockets(&self, live_pids: &HashSet<u32>) -> Vec<NStatSocketEntry> {
+            if let Some(query_desc) = self.fns.query_all_desc {
+                run_query(self.mgr, query_desc);
+            }
+            self.state
+                .lock()
+                .map(|guard| guard.active_sockets(live_pids))
                 .unwrap_or_default()
         }
     }
@@ -391,6 +498,122 @@ mod platform {
         }
     }
 
+    unsafe fn dict_string(dict: CFDictionaryRef, key: Option<usize>) -> Option<String> {
+        let key = key?;
+        let val = unsafe { CFDictionaryGetValue(dict, key as *const c_void) };
+        if val.is_null() || unsafe { CFGetTypeID(val) != CFStringGetTypeID() } {
+            return None;
+        }
+        let mut buf = [0 as c_char; 256];
+        let ok = unsafe {
+            CFStringGetCString(
+                val,
+                buf.as_mut_ptr(),
+                buf.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let text = unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .trim()
+            .to_string();
+        if text.is_empty() { None } else { Some(text) }
+    }
+
+    unsafe fn dict_sockaddr(
+        dict: CFDictionaryRef,
+        key: Option<usize>,
+    ) -> Option<(bool, String, u16)> {
+        let key = key?;
+        let val = unsafe { CFDictionaryGetValue(dict, key as *const c_void) };
+        if val.is_null() || unsafe { CFGetTypeID(val) != CFDataGetTypeID() } {
+            return None;
+        }
+        let len = unsafe { CFDataGetLength(val) };
+        if len < 16 {
+            return None;
+        }
+        let ptr = unsafe { CFDataGetBytePtr(val) };
+        if ptr.is_null() {
+            return None;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+        let family = i32::from(bytes[1]);
+        if family == libc::AF_INET && bytes.len() >= 16 {
+            let port = u16::from_be_bytes([bytes[2], bytes[3]]);
+            let addr = Ipv4Addr::new(bytes[4], bytes[5], bytes[6], bytes[7]);
+            let ip = if addr.is_unspecified() {
+                "*".to_string()
+            } else {
+                addr.to_string()
+            };
+            Some((false, ip, port))
+        } else if family == libc::AF_INET6 && bytes.len() >= 28 {
+            let port = u16::from_be_bytes([bytes[2], bytes[3]]);
+            let raw: [u8; 16] = bytes[8..24].try_into().ok()?;
+            let addr = Ipv6Addr::from(raw);
+            let ip = if addr.is_unspecified() {
+                "*".to_string()
+            } else {
+                addr.to_string()
+            };
+            Some((true, ip, port))
+        } else {
+            None
+        }
+    }
+
+    unsafe fn read_socket_descriptor(
+        dict: CFDictionaryRef,
+        keys: Keys,
+    ) -> Option<SocketDescriptor> {
+        let provider = unsafe { dict_string(dict, keys.provider) }?;
+        let is_tcp = provider.eq_ignore_ascii_case("TCP");
+        let is_udp = provider.eq_ignore_ascii_case("UDP");
+        if !is_tcp && !is_udp {
+            return None;
+        }
+        let local = unsafe { dict_sockaddr(dict, keys.local) };
+        let remote = unsafe { dict_sockaddr(dict, keys.remote) };
+        let is_v6 = local
+            .as_ref()
+            .map(|(v6, _, _)| *v6)
+            .or_else(|| remote.as_ref().map(|(v6, _, _)| *v6))
+            .unwrap_or(false);
+        let proto = match (is_tcp, is_v6) {
+            (true, false) => SocketProto::Tcp4,
+            (true, true) => SocketProto::Tcp6,
+            (false, false) => SocketProto::Udp4,
+            (false, true) => SocketProto::Udp6,
+        };
+        let (local_addr, local_port) = local
+            .map(|(_, ip, port)| (ip, port))
+            .unwrap_or_else(|| ("*".to_string(), 0));
+        let (remote_addr, remote_port) = remote
+            .map(|(_, ip, port)| (ip, port))
+            .unwrap_or_else(|| ("*".to_string(), 0));
+        let state = if is_tcp {
+            unsafe { dict_string(dict, keys.tcp_state) }
+                .map(|s| SocketState::from_nstat_label(&s))
+                .unwrap_or(SocketState::Bound)
+        } else {
+            SocketState::Bound
+        };
+        let process_name = unsafe { dict_string(dict, keys.process_name) }.unwrap_or_default();
+        Some(SocketDescriptor {
+            process_name,
+            proto,
+            local_addr,
+            local_port,
+            remote_addr,
+            remote_port,
+            state,
+        })
+    }
+
     unsafe fn read_counts(dict: CFDictionaryRef, keys: Keys) -> Option<ProcessNetCounters> {
         let rx_bytes = unsafe { dict_u64(dict, keys.rx_bytes) };
         let tx_bytes = unsafe { dict_u64(dict, keys.tx_bytes) };
@@ -413,7 +636,7 @@ mod platform {
 mod platform {
     use std::collections::{HashMap, HashSet};
 
-    use super::ProcessNetCounters;
+    use super::{NStatSocketEntry, ProcessNetCounters};
 
     pub struct ProcessNetMonitor;
 
@@ -424,6 +647,10 @@ mod platform {
 
         pub fn sample(&self, _live_pids: &HashSet<u32>) -> HashMap<u32, ProcessNetCounters> {
             HashMap::new()
+        }
+
+        pub fn sample_sockets(&self, _live_pids: &HashSet<u32>) -> Vec<NStatSocketEntry> {
+            Vec::new()
         }
     }
 }
@@ -439,27 +666,29 @@ mod tests {
         let mut state = NetStatsState::default();
         state.active.insert(
             1,
-            (
-                Some(100),
-                ProcessNetCounters {
+            SourceEntry {
+                pid: Some(100),
+                counts: ProcessNetCounters {
                     rx_bytes: 1_000,
                     tx_bytes: 200,
                     rx_packets: 10,
                     tx_packets: 4,
                 },
-            ),
+                desc: None,
+            },
         );
         state.active.insert(
             2,
-            (
-                Some(100),
-                ProcessNetCounters {
+            SourceEntry {
+                pid: Some(100),
+                counts: ProcessNetCounters {
                     rx_bytes: 500,
                     tx_bytes: 300,
                     rx_packets: 5,
                     tx_packets: 3,
                 },
-            ),
+                desc: None,
+            },
         );
         state.remove_source(1);
 

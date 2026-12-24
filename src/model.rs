@@ -295,6 +295,275 @@ pub struct ProcessFdSummary {
     pub endpoints: Vec<SocketEndpoint>,
 }
 
+/// Network transport + IP version for a system-wide socket entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SocketProto {
+    Tcp4,
+    Tcp6,
+    Udp4,
+    Udp6,
+}
+
+impl SocketProto {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tcp4 => "TCP",
+            Self::Tcp6 => "TCP6",
+            Self::Udp4 => "UDP",
+            Self::Udp6 => "UDP6",
+        }
+    }
+
+    pub fn is_tcp(self) -> bool {
+        matches!(self, Self::Tcp4 | Self::Tcp6)
+    }
+
+    pub fn is_udp(self) -> bool {
+        matches!(self, Self::Udp4 | Self::Udp6)
+    }
+}
+
+/// TCP / UDP socket lifecycle state ordered so `LISTEN` and `ESTABLISHED` appear first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SocketState {
+    Listen,
+    Established,
+    SynSent,
+    SynReceived,
+    CloseWait,
+    FinWait1,
+    FinWait2,
+    Closing,
+    LastAck,
+    TimeWait,
+    Closed,
+    Bound,
+}
+
+impl SocketState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Listen => "LISTEN",
+            Self::Established => "ESTABLISHED",
+            Self::SynSent => "SYN_SENT",
+            Self::SynReceived => "SYN_RCVD",
+            Self::CloseWait => "CLOSE_WAIT",
+            Self::FinWait1 => "FIN_WAIT_1",
+            Self::FinWait2 => "FIN_WAIT_2",
+            Self::Closing => "CLOSING",
+            Self::LastAck => "LAST_ACK",
+            Self::TimeWait => "TIME_WAIT",
+            Self::Closed => "CLOSED",
+            Self::Bound => "-",
+        }
+    }
+
+    /// Maps Darwin `TSI_S_*` TCP state integers (`sys/proc_info.h`).
+    pub fn from_darwin_tcp_state(state: i32) -> Self {
+        match state {
+            1 => Self::Listen,
+            2 => Self::SynSent,
+            3 => Self::SynReceived,
+            4 => Self::Established,
+            5 => Self::CloseWait,
+            6 => Self::FinWait1,
+            7 => Self::Closing,
+            8 => Self::LastAck,
+            9 => Self::FinWait2,
+            10 => Self::TimeWait,
+            _ => Self::Closed,
+        }
+    }
+
+    /// Maps `NetworkStatistics` TCP state string labels (e.g. `"Listen"`, `"Established"`).
+    pub fn from_nstat_label(label: &str) -> Self {
+        match label.trim().to_ascii_lowercase().as_str() {
+            "listen" => Self::Listen,
+            "established" => Self::Established,
+            "synsent" | "syn_sent" => Self::SynSent,
+            "synreceived" | "syn_received" | "syn_rcvd" => Self::SynReceived,
+            "closewait" | "close_wait" => Self::CloseWait,
+            "finwait1" | "fin_wait_1" => Self::FinWait1,
+            "finwait2" | "fin_wait_2" => Self::FinWait2,
+            "closing" => Self::Closing,
+            "lastack" | "last_ack" => Self::LastAck,
+            "timewait" | "time_wait" => Self::TimeWait,
+            "closed" => Self::Closed,
+            _ => Self::Bound,
+        }
+    }
+}
+
+/// One IPv4/IPv6 TCP or UDP socket associated with its owning process.
+#[derive(Debug, Clone)]
+pub struct SystemSocketInfo {
+    pub proto: SocketProto,
+    pub local_addr: String,
+    pub local_port: u16,
+    pub remote_addr: String,
+    pub remote_port: u16,
+    pub state: SocketState,
+    pub pid: u32,
+    pub process_name: String,
+    pub user: String,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
+impl SystemSocketInfo {
+    pub fn local_endpoint(&self) -> String {
+        format_socket_endpoint(&self.local_addr, self.local_port, self.proto)
+    }
+
+    pub fn remote_endpoint(&self) -> String {
+        if self.remote_port == 0 && (self.remote_addr == "*" || self.remote_addr.is_empty()) {
+            "*:*".to_string()
+        } else {
+            format_socket_endpoint(&self.remote_addr, self.remote_port, self.proto)
+        }
+    }
+}
+
+fn format_socket_endpoint(addr: &str, port: u16, proto: SocketProto) -> String {
+    let host = if addr.is_empty() { "*" } else { addr };
+    let port_str = if port == 0 {
+        "*".to_string()
+    } else {
+        port.to_string()
+    };
+    if matches!(proto, SocketProto::Tcp6 | SocketProto::Udp6) && host != "*" && host.contains(':') {
+        format!("[{host}]:{port_str}")
+    } else {
+        format!("{host}:{port_str}")
+    }
+}
+
+/// Protocol filter for the Storage & Net sockets table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SocketProtoFilter {
+    #[default]
+    All,
+    Tcp,
+    Udp,
+}
+
+impl SocketProtoFilter {
+    pub const ALL: [Self; 3] = [Self::All, Self::Tcp, Self::Udp];
+}
+
+/// Lifecycle state filter for the Storage & Net sockets table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SocketStateFilter {
+    #[default]
+    All,
+    Listen,
+    Established,
+}
+
+impl SocketStateFilter {
+    pub const ALL: [Self; 3] = [Self::All, Self::Listen, Self::Established];
+}
+
+/// Sort column for the Storage & Net sockets table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SocketSortKey {
+    #[default]
+    State,
+    Proto,
+    Local,
+    Remote,
+    Process,
+    Pid,
+    User,
+    Traffic,
+}
+
+/// Filters and sorts system network sockets by protocol, state, free-text query, and column.
+pub fn filter_and_sort_sockets(
+    sockets: &[SystemSocketInfo],
+    query: &str,
+    proto_filter: SocketProtoFilter,
+    state_filter: SocketStateFilter,
+    sort_key: SocketSortKey,
+    sort_order: SortOrder,
+) -> Vec<SystemSocketInfo> {
+    let needle = query.trim().to_ascii_lowercase();
+
+    let mut filtered: Vec<SystemSocketInfo> = sockets
+        .iter()
+        .filter(|sock| {
+            let proto_ok = match proto_filter {
+                SocketProtoFilter::All => true,
+                SocketProtoFilter::Tcp => sock.proto.is_tcp(),
+                SocketProtoFilter::Udp => sock.proto.is_udp(),
+            };
+            if !proto_ok {
+                return false;
+            }
+            let state_ok = match state_filter {
+                SocketStateFilter::All => true,
+                SocketStateFilter::Listen => sock.state == SocketState::Listen,
+                SocketStateFilter::Established => sock.state == SocketState::Established,
+            };
+            if !state_ok {
+                return false;
+            }
+            if needle.is_empty() {
+                return true;
+            }
+            sock.proto.label().to_ascii_lowercase().contains(&needle)
+                || sock.state.label().to_ascii_lowercase().contains(&needle)
+                || sock.local_endpoint().to_ascii_lowercase().contains(&needle)
+                || sock
+                    .remote_endpoint()
+                    .to_ascii_lowercase()
+                    .contains(&needle)
+                || sock.process_name.to_ascii_lowercase().contains(&needle)
+                || sock.user.to_ascii_lowercase().contains(&needle)
+                || sock.pid.to_string().contains(&needle)
+        })
+        .cloned()
+        .collect();
+
+    filtered.sort_by(|a, b| {
+        let ord = match sort_key {
+            SocketSortKey::State => a.state.cmp(&b.state),
+            SocketSortKey::Proto => a.proto.cmp(&b.proto),
+            SocketSortKey::Local => a
+                .local_port
+                .cmp(&b.local_port)
+                .then_with(|| a.local_addr.cmp(&b.local_addr)),
+            SocketSortKey::Remote => a
+                .remote_port
+                .cmp(&b.remote_port)
+                .then_with(|| a.remote_addr.cmp(&b.remote_addr)),
+            SocketSortKey::Process => a
+                .process_name
+                .to_ascii_lowercase()
+                .cmp(&b.process_name.to_ascii_lowercase()),
+            SocketSortKey::Pid => a.pid.cmp(&b.pid),
+            SocketSortKey::User => a
+                .user
+                .to_ascii_lowercase()
+                .cmp(&b.user.to_ascii_lowercase()),
+            SocketSortKey::Traffic => a
+                .rx_bytes
+                .saturating_add(a.tx_bytes)
+                .cmp(&b.rx_bytes.saturating_add(b.tx_bytes)),
+        };
+        let ordered = match sort_order {
+            SortOrder::Asc => ord,
+            SortOrder::Desc => ord.reverse(),
+        };
+        ordered
+            .then_with(|| a.state.cmp(&b.state))
+            .then_with(|| a.local_port.cmp(&b.local_port))
+            .then_with(|| a.pid.cmp(&b.pid))
+    });
+
+    filtered
+}
+
 /// Binary architecture kind matching macOS Activity Monitor ("Apple" vs Rosetta "Intel").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProcessKind {
@@ -427,6 +696,7 @@ pub struct SystemSnapshot {
     pub networks: Vec<NetInterfaceInfo>,
     pub total_net_rx_per_sec: f64,
     pub total_net_tx_per_sec: f64,
+    pub sockets: Vec<SystemSocketInfo>,
     pub processes: Vec<ProcessInfo>,
     pub history: Vec<HistoryPoint>,
 }
@@ -860,5 +1130,75 @@ mod tests {
         );
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].info.pid, 100);
+    }
+
+    #[test]
+    fn socket_filtering_and_sorting_works() {
+        let socks = vec![
+            SystemSocketInfo {
+                proto: SocketProto::Tcp4,
+                local_addr: "127.0.0.1".to_string(),
+                local_port: 8080,
+                remote_addr: "*".to_string(),
+                remote_port: 0,
+                state: SocketState::Listen,
+                pid: 42,
+                process_name: "node".to_string(),
+                user: "alice".to_string(),
+                rx_bytes: 0,
+                tx_bytes: 0,
+            },
+            SystemSocketInfo {
+                proto: SocketProto::Tcp6,
+                local_addr: "::1".to_string(),
+                local_port: 54321,
+                remote_addr: "::1".to_string(),
+                remote_port: 443,
+                state: SocketState::Established,
+                pid: 99,
+                process_name: "Chrome".to_string(),
+                user: "alice".to_string(),
+                rx_bytes: 4096,
+                tx_bytes: 1024,
+            },
+            SystemSocketInfo {
+                proto: SocketProto::Udp4,
+                local_addr: "*".to_string(),
+                local_port: 5353,
+                remote_addr: "*".to_string(),
+                remote_port: 0,
+                state: SocketState::Bound,
+                pid: 12,
+                process_name: "mDNSResponder".to_string(),
+                user: "_mdnsresponder".to_string(),
+                rx_bytes: 500,
+                tx_bytes: 500,
+            },
+        ];
+
+        assert_eq!(socks[1].local_endpoint(), "[::1]:54321");
+        assert_eq!(socks[0].remote_endpoint(), "*:*");
+
+        let listen = filter_and_sort_sockets(
+            &socks,
+            "",
+            SocketProtoFilter::Tcp,
+            SocketStateFilter::Listen,
+            SocketSortKey::State,
+            SortOrder::Asc,
+        );
+        assert_eq!(listen.len(), 1);
+        assert_eq!(listen[0].pid, 42);
+
+        let by_proc = filter_and_sort_sockets(
+            &socks,
+            "mdns",
+            SocketProtoFilter::All,
+            SocketStateFilter::All,
+            SocketSortKey::Pid,
+            SortOrder::Asc,
+        );
+        assert_eq!(by_proc.len(), 1);
+        assert_eq!(by_proc[0].local_port, 5353);
     }
 }

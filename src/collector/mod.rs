@@ -18,7 +18,8 @@ use sysinfo::{
 
 use crate::model::{
     CpuCoreInfo, CpuSnapshot, DiskVolumeInfo, HistoryPoint, MemorySnapshot, NetInterfaceInfo,
-    ProcessInfo, ProcessKind, ProcessState, RingBuffer, SensorKind, SystemSnapshot, ThermalSensor,
+    ProcessInfo, ProcessKind, ProcessState, RingBuffer, SensorKind, SystemSnapshot,
+    SystemSocketInfo, ThermalSensor,
 };
 
 /// Collector runtime configuration.
@@ -48,6 +49,7 @@ struct SharedState {
     paused: AtomicBool,
     throttled: AtomicBool,
     window_hidden: AtomicBool,
+    collect_sockets: AtomicBool,
     interval_ms: AtomicU64,
     stop: AtomicBool,
 }
@@ -68,6 +70,7 @@ impl CollectorHandle {
             paused: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
             window_hidden: AtomicBool::new(false),
+            collect_sockets: AtomicBool::new(false),
             interval_ms: AtomicU64::new(interval_ms),
             stop: AtomicBool::new(false),
         });
@@ -112,6 +115,13 @@ impl CollectorHandle {
     /// Marks whether all UI windows are closed so the collector skips expensive process scans.
     pub fn set_window_hidden(&self, hidden: bool) {
         self.shared.window_hidden.store(hidden, Ordering::Relaxed);
+    }
+
+    /// Enables or disables system-wide socket enumeration (only needed on the Storage & Net tab).
+    pub fn set_collect_sockets(&self, enabled: bool) {
+        self.shared
+            .collect_sockets
+            .store(enabled, Ordering::Relaxed);
     }
 
     pub fn interval(&self) -> Duration {
@@ -197,6 +207,7 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
         last_tick = now;
 
         let hidden = shared.window_hidden.load(Ordering::Relaxed);
+        let want_sockets = !hidden && shared.collect_sockets.load(Ordering::Relaxed);
 
         sys.refresh_cpu_specifics(cpu_refresh);
         sys.refresh_memory_specifics(mem_refresh);
@@ -263,6 +274,11 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
                 &mut uid_cache,
             )
         };
+        let sockets = if want_sockets {
+            collect_sockets(&processes, proc_net_monitor.as_ref())
+        } else {
+            Vec::new()
+        };
 
         tick = tick.wrapping_add(1);
         history.push(HistoryPoint {
@@ -297,6 +313,7 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
             networks: net_ifaces,
             total_net_rx_per_sec: total_net_rx,
             total_net_tx_per_sec: total_net_tx,
+            sockets,
             processes,
             history: history.to_vec(),
         });
@@ -310,8 +327,9 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
         let sleep_start = Instant::now();
         while !shared.stop.load(Ordering::Relaxed) {
             let now_hidden = shared.window_hidden.load(Ordering::Relaxed);
-            // Immediately break out of a hidden sleep when the user reopens the window.
-            if hidden && !now_hidden {
+            let now_sockets = !now_hidden && shared.collect_sockets.load(Ordering::Relaxed);
+            // Wake immediately when reopening the window or switching to the Storage & Net tab.
+            if (hidden && !now_hidden) || (!want_sockets && now_sockets) {
                 break;
             }
             let base_ms = shared.interval_ms.load(Ordering::Relaxed);
@@ -775,6 +793,102 @@ fn collect_processes(
         read_delta_total as f64 / dt_secs,
         write_delta_total as f64 / dt_secs,
     )
+}
+
+fn collect_sockets(
+    processes: &[ProcessInfo],
+    proc_net_monitor: Option<&netstats::ProcessNetMonitor>,
+) -> Vec<SystemSocketInfo> {
+    let mut proc_meta: HashMap<u32, (&str, &str)> = HashMap::with_capacity(processes.len());
+    let mut live_pids: HashSet<u32> = HashSet::with_capacity(processes.len());
+    for proc in processes {
+        live_pids.insert(proc.pid);
+        proc_meta.insert(proc.pid, (proc.name.as_str(), proc.user.as_str()));
+    }
+
+    let nstat_entries = proc_net_monitor
+        .map(|m| m.sample_sockets(&live_pids))
+        .unwrap_or_default();
+    let mut traffic_by_tuple: HashMap<(u32, crate::model::SocketProto, u16, u16), (u64, u64)> =
+        HashMap::with_capacity(nstat_entries.len());
+    for entry in &nstat_entries {
+        let key = (entry.pid, entry.proto, entry.local_port, entry.remote_port);
+        let slot = traffic_by_tuple.entry(key).or_insert((0, 0));
+        slot.0 = slot.0.saturating_add(entry.rx_bytes);
+        slot.1 = slot.1.saturating_add(entry.tx_bytes);
+    }
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    for proc in processes {
+        for raw in macos::read_process_sockets(proc.pid) {
+            let dedup_key = (
+                proc.pid,
+                raw.proto,
+                raw.local_addr.clone(),
+                raw.local_port,
+                raw.remote_addr.clone(),
+                raw.remote_port,
+                raw.state,
+            );
+            if !seen.insert(dedup_key) {
+                continue;
+            }
+            let (rx_bytes, tx_bytes) = traffic_by_tuple
+                .get(&(proc.pid, raw.proto, raw.local_port, raw.remote_port))
+                .copied()
+                .unwrap_or((0, 0));
+            out.push(SystemSocketInfo {
+                proto: raw.proto,
+                local_addr: raw.local_addr,
+                local_port: raw.local_port,
+                remote_addr: raw.remote_addr,
+                remote_port: raw.remote_port,
+                state: raw.state,
+                pid: proc.pid,
+                process_name: proc.name.clone(),
+                user: proc.user.clone(),
+                rx_bytes,
+                tx_bytes,
+            });
+        }
+    }
+
+    // Merge active system/root sockets reported by NetworkStatistics that libproc could not open.
+    for entry in nstat_entries {
+        let dedup_key = (
+            entry.pid,
+            entry.proto,
+            entry.local_addr.clone(),
+            entry.local_port,
+            entry.remote_addr.clone(),
+            entry.remote_port,
+            entry.state,
+        );
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+        let (proc_name, user) = match proc_meta.get(&entry.pid) {
+            Some(&(name, user)) => (name.to_string(), user.to_string()),
+            None => (entry.process_name, String::new()),
+        };
+        out.push(SystemSocketInfo {
+            proto: entry.proto,
+            local_addr: entry.local_addr,
+            local_port: entry.local_port,
+            remote_addr: entry.remote_addr,
+            remote_port: entry.remote_port,
+            state: entry.state,
+            pid: entry.pid,
+            process_name: proc_name,
+            user,
+            rx_bytes: entry.rx_bytes,
+            tx_bytes: entry.tx_bytes,
+        });
+    }
+
+    out
 }
 
 fn map_status(status: ProcessStatus) -> ProcessState {

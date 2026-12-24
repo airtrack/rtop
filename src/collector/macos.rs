@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_int, c_uint, c_void};
 use std::io;
 use std::mem::{size_of, zeroed};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::OnceLock;
 
-use crate::model::ProcessKind;
+use crate::model::{ProcessKind, SocketProto, SocketState};
 
 const HOST_VM_INFO64: c_int = 4;
 const KERN_SUCCESS: c_int = 0;
@@ -20,6 +21,10 @@ const OFF_SOI_FAMILY: usize = 184;
 const OFF_SOI_KIND: usize = 256;
 const OFF_IN_FPORT: usize = 264;
 const OFF_IN_LPORT: usize = 268;
+const OFF_IN_FADDR_V6: usize = 296;
+const OFF_IN_FADDR_V4: usize = 308;
+const OFF_IN_LADDR_V6: usize = 312;
+const OFF_IN_LADDR_V4: usize = 324;
 const OFF_TCP_STATE: usize = 344;
 const SOCKINFO_IN: i32 = 1;
 const SOCKINFO_TCP: i32 = 2;
@@ -613,6 +618,153 @@ pub fn read_process_fds(pid: u32) -> Option<crate::model::ProcessFdSummary> {
     })
 }
 
+/// Raw IPv4/IPv6 TCP or UDP socket entry owned by a single PID.
+#[derive(Debug, Clone)]
+pub struct RawProcessSocket {
+    pub proto: SocketProto,
+    pub local_addr: String,
+    pub local_port: u16,
+    pub remote_addr: String,
+    pub remote_port: u16,
+    pub state: SocketState,
+}
+
+/// Enumerates all IPv4/IPv6 TCP and UDP sockets currently held open by `pid`.
+#[cfg(target_os = "macos")]
+pub fn read_process_sockets(pid: u32) -> Vec<RawProcessSocket> {
+    let needed = unsafe { proc_pidinfo(pid as c_int, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if needed <= 0 {
+        return Vec::new();
+    }
+
+    let entry_size = size_of::<ProcFdInfo>();
+    let count = (needed as usize / entry_size).clamp(1, 8192);
+    let mut fds = vec![
+        ProcFdInfo {
+            proc_fd: 0,
+            proc_fdtype: 0,
+        };
+        count
+    ];
+    let filled = unsafe {
+        proc_pidinfo(
+            pid as c_int,
+            PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast::<c_void>(),
+            (fds.len() * entry_size) as c_int,
+        )
+    };
+    if filled <= 0 {
+        return Vec::new();
+    }
+
+    let actual_count = (filled as usize / entry_size).min(fds.len());
+    let mut out = Vec::new();
+    let mut sock_buf = [0u8; PROC_PIDFDSOCKETINFO_SIZE];
+
+    for fd_info in &fds[..actual_count] {
+        if fd_info.proc_fdtype != PROX_FDTYPE_SOCKET {
+            continue;
+        }
+        let rc = unsafe {
+            proc_pidfdinfo(
+                pid as c_int,
+                fd_info.proc_fd,
+                PROC_PIDFDSOCKETINFO,
+                sock_buf.as_mut_ptr().cast::<c_void>(),
+                sock_buf.len() as c_int,
+            )
+        };
+        if rc as usize != PROC_PIDFDSOCKETINFO_SIZE {
+            continue;
+        }
+
+        let family = read_i32_ne(&sock_buf, OFF_SOI_FAMILY);
+        if family != libc::AF_INET && family != libc::AF_INET6 {
+            continue;
+        }
+        let kind = read_i32_ne(&sock_buf, OFF_SOI_KIND);
+        if kind != SOCKINFO_IN && kind != SOCKINFO_TCP {
+            continue;
+        }
+        let protocol = read_i32_ne(&sock_buf, OFF_SOI_PROTOCOL);
+        let proto = match (protocol, family) {
+            (libc::IPPROTO_TCP, libc::AF_INET) => SocketProto::Tcp4,
+            (libc::IPPROTO_TCP, libc::AF_INET6) => SocketProto::Tcp6,
+            (libc::IPPROTO_UDP, libc::AF_INET) => SocketProto::Udp4,
+            (libc::IPPROTO_UDP, libc::AF_INET6) => SocketProto::Udp6,
+            _ => continue,
+        };
+
+        let raw_lport = read_i32_ne(&sock_buf, OFF_IN_LPORT);
+        let raw_fport = read_i32_ne(&sock_buf, OFF_IN_FPORT);
+        let local_port = u16::from_be((raw_lport & 0xffff) as u16);
+        let remote_port = u16::from_be((raw_fport & 0xffff) as u16);
+        if local_port == 0 && remote_port == 0 {
+            continue;
+        }
+
+        let (local_addr, remote_addr) = if family == libc::AF_INET {
+            let l4: [u8; 4] = sock_buf[OFF_IN_LADDR_V4..OFF_IN_LADDR_V4 + 4]
+                .try_into()
+                .unwrap_or([0; 4]);
+            let f4: [u8; 4] = sock_buf[OFF_IN_FADDR_V4..OFF_IN_FADDR_V4 + 4]
+                .try_into()
+                .unwrap_or([0; 4]);
+            (format_ipv4(l4), format_ipv4(f4))
+        } else {
+            let l6: [u8; 16] = sock_buf[OFF_IN_LADDR_V6..OFF_IN_LADDR_V6 + 16]
+                .try_into()
+                .unwrap_or([0; 16]);
+            let f6: [u8; 16] = sock_buf[OFF_IN_FADDR_V6..OFF_IN_FADDR_V6 + 16]
+                .try_into()
+                .unwrap_or([0; 16]);
+            (format_ipv6(l6), format_ipv6(f6))
+        };
+
+        let state = if kind == SOCKINFO_TCP {
+            SocketState::from_darwin_tcp_state(read_i32_ne(&sock_buf, OFF_TCP_STATE))
+        } else {
+            SocketState::Bound
+        };
+
+        out.push(RawProcessSocket {
+            proto,
+            local_addr,
+            local_port,
+            remote_addr,
+            remote_port,
+            state,
+        });
+    }
+
+    out
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read_process_sockets(_pid: u32) -> Vec<RawProcessSocket> {
+    Vec::new()
+}
+
+fn format_ipv4(bytes: [u8; 4]) -> String {
+    let addr = Ipv4Addr::from(bytes);
+    if addr.is_unspecified() {
+        "*".to_string()
+    } else {
+        addr.to_string()
+    }
+}
+
+fn format_ipv6(bytes: [u8; 16]) -> String {
+    let addr = Ipv6Addr::from(bytes);
+    if addr.is_unspecified() {
+        "*".to_string()
+    } else {
+        addr.to_string()
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn read_process_fds(_pid: u32) -> Option<crate::model::ProcessFdSummary> {
     None
@@ -749,5 +901,20 @@ mod tests {
         let pid = std::process::id();
         let summary = read_process_fds(pid).expect("proc_pidinfo(PROC_PIDLISTFDS) failed");
         assert!(summary.total_fds >= 3);
+    }
+
+    #[test]
+    fn self_tcp_listener_appears_in_process_sockets() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback failed");
+        let port = listener.local_addr().expect("local_addr failed").port();
+        let sockets = read_process_sockets(std::process::id());
+        let found = sockets.iter().any(|s| {
+            s.proto == SocketProto::Tcp4
+                && s.state == SocketState::Listen
+                && s.local_addr == "127.0.0.1"
+                && s.local_port == port
+        });
+        drop(listener);
+        assert!(found, "bound TCP listener on 127.0.0.1:{port} not found");
     }
 }

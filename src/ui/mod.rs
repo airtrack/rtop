@@ -35,10 +35,12 @@ use crate::format::{format_bytes, format_duration, format_pct, format_rate_compa
 use crate::i18n::{Locale, Strings};
 use crate::model::{
     ProcessColumnPreset, ProcessFdSummary, ProcessInfo, ProcessRow, ProcessScope, ProcessSortKey,
-    SortOrder, SystemSnapshot, build_process_rows,
+    SocketProtoFilter, SocketSortKey, SocketStateFilter, SortOrder, SystemSnapshot,
+    SystemSocketInfo, build_process_rows, filter_and_sort_sockets,
 };
 use crate::ui::cards::usage_color;
 use crate::ui::processes::{PROCESS_ROW_HEIGHT, ProcessColumn};
+use crate::ui::storage_net::SOCKET_ROW_HEIGHT;
 
 actions!(
     rtop,
@@ -246,6 +248,16 @@ pub struct RtopApp {
     pub(crate) proc_h_scroll: ScrollHandle,
     pub(crate) proc_col_widths: HashMap<ProcessColumn, Pixels>,
     pub(crate) proc_resizing_col: Option<(ProcessColumn, Pixels, Pixels)>,
+    pub(crate) socket_search_input: Entity<InputState>,
+    socket_search_query: String,
+    pub(crate) socket_proto_filter: SocketProtoFilter,
+    pub(crate) socket_state_filter: SocketStateFilter,
+    pub(crate) socket_sort_key: SocketSortKey,
+    pub(crate) socket_sort_order: SortOrder,
+    pub(crate) socket_rows: Vec<SystemSocketInfo>,
+    pub(crate) socket_row_sizes: Rc<Vec<Size<Pixels>>>,
+    pub(crate) socket_scroll: VirtualListScrollHandle,
+    pub(crate) socket_h_scroll: ScrollHandle,
     refresh_interval_ms: u64,
     _subscriptions: Vec<Subscription>,
     _poll_task: Task<()>,
@@ -293,6 +305,25 @@ impl RtopApp {
             },
         );
 
+        let socket_placeholder = locale.strings().sockets_search_placeholder;
+        let socket_search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(socket_placeholder)
+                .clean_on_escape()
+        });
+
+        let socket_search_sub = cx.subscribe_in(
+            &socket_search_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.socket_search_query = state.read(cx).value().to_string();
+                    this.rebuild_socket_rows();
+                    cx.notify();
+                }
+            },
+        );
+
         // Slow down sampling automatically while the window is in the background.
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             let throttled = this.settings.background_throttle && !window.is_window_active();
@@ -332,6 +363,7 @@ impl RtopApp {
                         this.last_generation = generation;
                         this.snapshot = this.collector.snapshot();
                         this.rebuild_process_rows();
+                        this.rebuild_socket_rows();
                         if this.active_tab == Some(MonitorTab::Processes)
                             && let Some(pid) = this.selected_pid
                         {
@@ -347,6 +379,9 @@ impl RtopApp {
             }
         });
 
+        let active_tab = Some(initial_tab.unwrap_or(MonitorTab::Overview));
+        collector.set_collect_sockets(active_tab == Some(MonitorTab::StorageNet));
+
         let mut app = Self {
             collector,
             settings,
@@ -355,7 +390,7 @@ impl RtopApp {
             locale,
             sidebar_collapsed,
             open_tabs: MonitorTab::ALL.to_vec(),
-            active_tab: Some(initial_tab.unwrap_or(MonitorTab::Overview)),
+            active_tab,
             search_input,
             search_query: String::new(),
             tree_mode: false,
@@ -373,11 +408,27 @@ impl RtopApp {
             proc_h_scroll: ScrollHandle::new(),
             proc_col_widths: HashMap::new(),
             proc_resizing_col: None,
+            socket_search_input,
+            socket_search_query: String::new(),
+            socket_proto_filter: SocketProtoFilter::All,
+            socket_state_filter: SocketStateFilter::All,
+            socket_sort_key: SocketSortKey::State,
+            socket_sort_order: SortOrder::Asc,
+            socket_rows: Vec::new(),
+            socket_row_sizes: Rc::new(Vec::new()),
+            socket_scroll: VirtualListScrollHandle::new(),
+            socket_h_scroll: ScrollHandle::new(),
             refresh_interval_ms,
-            _subscriptions: vec![search_sub, activation_sub, appearance_sub],
+            _subscriptions: vec![
+                search_sub,
+                socket_search_sub,
+                activation_sub,
+                appearance_sub,
+            ],
             _poll_task: poll_task,
         };
         app.rebuild_process_rows();
+        app.rebuild_socket_rows();
         app
     }
 
@@ -499,11 +550,55 @@ impl RtopApp {
         cx.notify();
     }
 
+    pub(crate) fn set_socket_proto_filter(
+        &mut self,
+        filter: SocketProtoFilter,
+        cx: &mut Context<Self>,
+    ) {
+        if self.socket_proto_filter != filter {
+            self.socket_proto_filter = filter;
+            self.rebuild_socket_rows();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_socket_state_filter(
+        &mut self,
+        filter: SocketStateFilter,
+        cx: &mut Context<Self>,
+    ) {
+        if self.socket_state_filter != filter {
+            self.socket_state_filter = filter;
+            self.rebuild_socket_rows();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_socket_sort(&mut self, key: SocketSortKey, cx: &mut Context<Self>) {
+        if self.socket_sort_key == key {
+            self.socket_sort_order = self.socket_sort_order.toggle();
+        } else {
+            self.socket_sort_key = key;
+            self.socket_sort_order = match key {
+                SocketSortKey::Traffic => SortOrder::Desc,
+                _ => SortOrder::Asc,
+            };
+        }
+        self.rebuild_socket_rows();
+        cx.notify();
+    }
+
+    fn sync_socket_collection(&self) {
+        self.collector
+            .set_collect_sockets(self.active_tab == Some(MonitorTab::StorageNet));
+    }
+
     fn open_or_focus_tab(&mut self, tab: MonitorTab, cx: &mut Context<Self>) {
         if !self.open_tabs.contains(&tab) {
             self.open_tabs.push(tab);
         }
         self.active_tab = Some(tab);
+        self.sync_socket_collection();
         cx.notify();
     }
 
@@ -518,6 +613,7 @@ impl RtopApp {
                     Some(self.open_tabs[next_idx])
                 };
             }
+            self.sync_socket_collection();
             cx.notify();
         }
     }
@@ -530,7 +626,7 @@ impl RtopApp {
         cx.notify();
     }
 
-    fn inspect_process(&mut self, pid: u32, cx: &mut Context<Self>) {
+    pub(crate) fn inspect_process(&mut self, pid: u32, cx: &mut Context<Self>) {
         self.selected_pid = Some(pid);
         self.selected_exe_path = self.collector.process_path(pid);
         self.selected_fd_summary = self.collector.process_fd_summary(pid);
@@ -555,6 +651,10 @@ impl RtopApp {
         let placeholder = self.locale.strings().processes_search_placeholder;
         self.search_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
+        });
+        let socket_placeholder = self.locale.strings().sockets_search_placeholder;
+        self.socket_search_input.update(cx, |input, cx| {
+            input.set_placeholder(socket_placeholder, window, cx);
         });
         cx.notify();
     }
@@ -623,6 +723,21 @@ impl RtopApp {
         self.process_row_sizes = Rc::new(vec![
             size(px(1.), PROCESS_ROW_HEIGHT);
             self.process_rows.len()
+        ]);
+    }
+
+    fn rebuild_socket_rows(&mut self) {
+        self.socket_rows = filter_and_sort_sockets(
+            &self.snapshot.sockets,
+            &self.socket_search_query,
+            self.socket_proto_filter,
+            self.socket_state_filter,
+            self.socket_sort_key,
+            self.socket_sort_order,
+        );
+        self.socket_row_sizes = Rc::new(vec![
+            size(px(1.), SOCKET_ROW_HEIGHT);
+            self.socket_rows.len()
         ]);
     }
 
@@ -1144,6 +1259,7 @@ impl RtopApp {
             .on_click(cx.listener(|this, idx: &usize, _, cx| {
                 if let Some(&tab) = this.open_tabs.get(*idx) {
                     this.active_tab = Some(tab);
+                    this.sync_socket_collection();
                     cx.notify();
                 }
             }));
@@ -1200,7 +1316,7 @@ impl RtopApp {
             }
             Some(MonitorTab::Processes) => processes::render_processes(self, cx).into_any_element(),
             Some(MonitorTab::StorageNet) => {
-                storage_net::render_storage_net(&self.snapshot, s, cx).into_any_element()
+                storage_net::render_storage_net(self, cx).into_any_element()
             }
             None => v_flex()
                 .size_full()
