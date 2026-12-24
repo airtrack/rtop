@@ -1,0 +1,10 @@
+[package]
+name = "rtop"
+version = "0.1.0"
+edition = "2024"
+description = "Native macOS system monitor and task manager built with Rust and gpui-kit"
+
+[dependencies]
+gpui-kit = "1.1"
+libc = "0.2"
+sysinfo = "0.40"

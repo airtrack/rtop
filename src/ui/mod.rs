@@ -1,0 +1,1031 @@
+//! Main macOS dashboard workspace: TitleBar, collapsible Sidebar, Multi-Tab Bar, and views.
+
+mod cards;
+mod cpu;
+mod gpu_power;
+mod memory;
+mod overview;
+mod processes;
+mod storage_net;
+mod themes;
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::sidebar::{
+    Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
+};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar, VirtualListScrollHandle,
+    h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::collector::CollectorHandle;
+use crate::config::{AppSettings, ThemePreset};
+use crate::format::{format_bytes, format_duration, format_pct, format_watts};
+use crate::i18n::{Locale, Strings};
+use crate::model::{
+    ProcessFdSummary, ProcessInfo, ProcessRow, ProcessSortKey, SortOrder, SystemSnapshot,
+    build_process_rows,
+};
+use crate::ui::cards::usage_color;
+use crate::ui::processes::PROCESS_ROW_HEIGHT;
+
+actions!(
+    rtop,
+    [
+        ToggleSidebar,
+        ToggleLocale,
+        CycleTheme,
+        ToggleAppearance,
+        ToggleBgThrottle,
+        TogglePause,
+        CloseActiveTab,
+        SelectTab1,
+        SelectTab2,
+        SelectTab3,
+        SelectTab4,
+        SelectTab5,
+        SelectTab6,
+        QuitApp,
+    ]
+);
+
+/// Registers application-wide keyboard shortcuts.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-b", ToggleSidebar, None),
+        KeyBinding::new("cmd-l", ToggleLocale, None),
+        KeyBinding::new("cmd-t", CycleTheme, None),
+        KeyBinding::new("cmd-shift-d", ToggleAppearance, None),
+        KeyBinding::new("cmd-.", TogglePause, None),
+        KeyBinding::new("cmd-w", CloseActiveTab, None),
+        KeyBinding::new("cmd-1", SelectTab1, None),
+        KeyBinding::new("cmd-2", SelectTab2, None),
+        KeyBinding::new("cmd-3", SelectTab3, None),
+        KeyBinding::new("cmd-4", SelectTab4, None),
+        KeyBinding::new("cmd-5", SelectTab5, None),
+        KeyBinding::new("cmd-6", SelectTab6, None),
+        KeyBinding::new("cmd-q", QuitApp, None),
+    ]);
+}
+
+/// Installs native macOS top-level menus localized for `locale`.
+pub fn sync_app_menus(locale: Locale, cx: &mut App) {
+    let s = locale.strings();
+    cx.set_menus([
+        Menu::new(s.app_title).items([
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action(s.menu_quit, QuitApp),
+        ]),
+        Menu::new(s.menu_view).items([
+            MenuItem::action(s.menu_toggle_sidebar, ToggleSidebar),
+            MenuItem::action(s.menu_cycle_theme, CycleTheme),
+            MenuItem::action(s.menu_toggle_appearance, ToggleAppearance),
+            MenuItem::action(s.menu_switch_lang, ToggleLocale),
+            MenuItem::separator(),
+            MenuItem::action(s.menu_toggle_throttle, ToggleBgThrottle),
+            MenuItem::action(s.action_pause, TogglePause),
+        ]),
+        Menu::new(s.menu_tabs).items([
+            MenuItem::action(s.tab_overview, SelectTab1),
+            MenuItem::action(s.tab_cpu, SelectTab2),
+            MenuItem::action(s.tab_memory, SelectTab3),
+            MenuItem::action(s.tab_gpu_power, SelectTab4),
+            MenuItem::action(s.tab_processes, SelectTab5),
+            MenuItem::action(s.tab_storage_net, SelectTab6),
+            MenuItem::separator(),
+            MenuItem::action(s.menu_close_tab, CloseActiveTab),
+        ]),
+    ]);
+}
+
+/// Logical dashboard sections that can be opened and closed as workspace tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MonitorTab {
+    Overview,
+    Cpu,
+    Memory,
+    GpuPower,
+    Processes,
+    StorageNet,
+}
+
+impl MonitorTab {
+    pub const ALL: [Self; 6] = [
+        Self::Overview,
+        Self::Cpu,
+        Self::Memory,
+        Self::GpuPower,
+        Self::Processes,
+        Self::StorageNet,
+    ];
+
+    pub fn label(self, s: &Strings) -> &'static str {
+        match self {
+            Self::Overview => s.tab_overview,
+            Self::Cpu => s.tab_cpu,
+            Self::Memory => s.tab_memory,
+            Self::GpuPower => s.tab_gpu_power,
+            Self::Processes => s.tab_processes,
+            Self::StorageNet => s.tab_storage_net,
+        }
+    }
+
+    pub fn icon(self) -> LucideIcon {
+        match self {
+            Self::Overview => LucideIcon::LayoutDashboard,
+            Self::Cpu => LucideIcon::Cpu,
+            Self::Memory => LucideIcon::MemoryStick,
+            Self::GpuPower => LucideIcon::Zap,
+            Self::Processes => LucideIcon::List,
+            Self::StorageNet => LucideIcon::HardDrive,
+        }
+    }
+}
+
+/// Root GPUI view managing telemetry snapshots, tabs, locale, and process table state.
+pub struct RtopApp {
+    collector: CollectorHandle,
+    settings: AppSettings,
+    pub(crate) snapshot: Arc<SystemSnapshot>,
+    last_generation: u64,
+    pub(crate) locale: Locale,
+    sidebar_collapsed: bool,
+    open_tabs: Vec<MonitorTab>,
+    active_tab: Option<MonitorTab>,
+    pub(crate) search_input: Entity<InputState>,
+    search_query: String,
+    pub(crate) tree_mode: bool,
+    pub(crate) sort_key: ProcessSortKey,
+    pub(crate) sort_order: SortOrder,
+    pub(crate) selected_pid: Option<u32>,
+    pub(crate) selected_exe_path: Option<String>,
+    pub(crate) selected_fd_summary: Option<ProcessFdSummary>,
+    pub(crate) signal_notice: Option<(bool, String)>,
+    pub(crate) process_rows: Vec<ProcessRow>,
+    pub(crate) process_row_sizes: Rc<Vec<Size<Pixels>>>,
+    pub(crate) proc_scroll: VirtualListScrollHandle,
+    refresh_interval_ms: u64,
+    _subscriptions: Vec<Subscription>,
+    _poll_task: Task<()>,
+}
+
+impl RtopApp {
+    pub fn new(
+        collector: CollectorHandle,
+        settings: AppSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let locale = settings.locale.unwrap_or_else(Locale::detect);
+        sync_component_locale(locale);
+        sync_app_menus(locale, cx);
+
+        let system_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let dark_mode = settings.dark_mode.unwrap_or(system_dark);
+        themes::apply_theme(settings.theme_preset, dark_mode, Some(window), cx);
+
+        collector.set_interval(Duration::from_millis(settings.interval_ms));
+        collector.set_throttled(settings.background_throttle && !window.is_window_active());
+
+        let placeholder = locale.strings().processes_search_placeholder;
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .clean_on_escape()
+        });
+
+        let search_sub = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, state, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.search_query = state.read(cx).value().to_string();
+                    this.rebuild_process_rows();
+                    cx.notify();
+                }
+            },
+        );
+
+        // Slow down sampling automatically while the window is in the background.
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+            let throttled = this.settings.background_throttle && !window.is_window_active();
+            this.collector.set_throttled(throttled);
+            cx.notify();
+        });
+
+        // Follow macOS appearance switches when using the native system theme.
+        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.settings.theme_preset == ThemePreset::System
+                && this.settings.dark_mode.is_none()
+            {
+                let dark = matches!(
+                    window.appearance(),
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark
+                );
+                themes::apply_theme(ThemePreset::System, dark, Some(window), cx);
+                cx.notify();
+            }
+        });
+
+        let snapshot = collector.snapshot();
+        let last_generation = collector.generation();
+        let refresh_interval_ms = settings.interval_ms;
+        let sidebar_collapsed = settings.sidebar_collapsed;
+
+        // Poll the atomic generation counter so the UI only redraws when new telemetry arrives.
+        let poll_task = cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+
+                let updated = weak.update(cx, |this, cx| {
+                    let generation = this.collector.generation();
+                    if generation != this.last_generation {
+                        this.last_generation = generation;
+                        this.snapshot = this.collector.snapshot();
+                        this.rebuild_process_rows();
+                        if this.active_tab == Some(MonitorTab::Processes)
+                            && let Some(pid) = this.selected_pid
+                        {
+                            this.selected_fd_summary = this.collector.process_fd_summary(pid);
+                        }
+                        cx.notify();
+                    }
+                });
+
+                if updated.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut app = Self {
+            collector,
+            settings,
+            snapshot,
+            last_generation,
+            locale,
+            sidebar_collapsed,
+            open_tabs: MonitorTab::ALL.to_vec(),
+            active_tab: Some(MonitorTab::Overview),
+            search_input,
+            search_query: String::new(),
+            tree_mode: false,
+            sort_key: ProcessSortKey::Cpu,
+            sort_order: SortOrder::Desc,
+            selected_pid: None,
+            selected_exe_path: None,
+            selected_fd_summary: None,
+            signal_notice: None,
+            process_rows: Vec::new(),
+            process_row_sizes: Rc::new(Vec::new()),
+            proc_scroll: VirtualListScrollHandle::new(),
+            refresh_interval_ms,
+            _subscriptions: vec![search_sub, activation_sub, appearance_sub],
+            _poll_task: poll_task,
+        };
+        app.rebuild_process_rows();
+        app
+    }
+
+    pub(crate) fn selected_process(&self) -> Option<&ProcessInfo> {
+        let pid = self.selected_pid?;
+        self.snapshot.processes.iter().find(|p| p.pid == pid)
+    }
+
+    pub(crate) fn set_tree_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.tree_mode != enabled {
+            self.tree_mode = enabled;
+            self.rebuild_process_rows();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_sort(&mut self, key: ProcessSortKey, cx: &mut Context<Self>) {
+        if self.sort_key == key {
+            self.sort_order = self.sort_order.toggle();
+        } else {
+            self.sort_key = key;
+            self.sort_order = match key {
+                ProcessSortKey::Pid | ProcessSortKey::Name => SortOrder::Asc,
+                _ => SortOrder::Desc,
+            };
+        }
+        self.rebuild_process_rows();
+        cx.notify();
+    }
+
+    pub(crate) fn send_signal(&mut self, pid: u32, force: bool, cx: &mut Context<Self>) {
+        let s = self.locale.strings();
+        match self.collector.signal_process(pid, force) {
+            Ok(()) => {
+                let prefix = if force {
+                    s.signal_sent_kill
+                } else {
+                    s.signal_sent_term
+                };
+                self.signal_notice = Some((true, format!("{prefix} {pid}")));
+            }
+            Err(err) => {
+                self.signal_notice = Some((false, format!("{} {pid}: {err}", s.signal_failed)));
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_or_focus_tab(&mut self, tab: MonitorTab, cx: &mut Context<Self>) {
+        if !self.open_tabs.contains(&tab) {
+            self.open_tabs.push(tab);
+        }
+        self.active_tab = Some(tab);
+        cx.notify();
+    }
+
+    fn close_tab(&mut self, tab: MonitorTab, cx: &mut Context<Self>) {
+        if let Some(pos) = self.open_tabs.iter().position(|&t| t == tab) {
+            self.open_tabs.remove(pos);
+            if self.active_tab == Some(tab) {
+                self.active_tab = if self.open_tabs.is_empty() {
+                    None
+                } else {
+                    let next_idx = pos.min(self.open_tabs.len() - 1);
+                    Some(self.open_tabs[next_idx])
+                };
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn select_process(&mut self, pid: u32, cx: &mut Context<Self>) {
+        self.selected_pid = Some(pid);
+        self.selected_exe_path = self.collector.process_path(pid);
+        self.selected_fd_summary = self.collector.process_fd_summary(pid);
+        self.signal_notice = None;
+        cx.notify();
+    }
+
+    fn inspect_process(&mut self, pid: u32, cx: &mut Context<Self>) {
+        self.selected_pid = Some(pid);
+        self.selected_exe_path = self.collector.process_path(pid);
+        self.selected_fd_summary = self.collector.process_fd_summary(pid);
+        self.signal_notice = None;
+        self.open_or_focus_tab(MonitorTab::Processes, cx);
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        self.settings.sidebar_collapsed = self.sidebar_collapsed;
+        self.settings.save();
+        cx.notify();
+    }
+
+    fn toggle_locale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.locale = self.locale.toggle();
+        self.settings.locale = Some(self.locale);
+        self.settings.save();
+        sync_component_locale(self.locale);
+        sync_app_menus(self.locale, cx);
+        let placeholder = self.locale.strings().processes_search_placeholder;
+        self.search_input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.settings.theme_preset.next();
+        self.settings.theme_preset = next;
+        let dark = self
+            .settings
+            .dark_mode
+            .unwrap_or_else(|| cx.theme().mode.is_dark());
+        themes::apply_theme(next, dark, Some(window), cx);
+        self.settings.save();
+        cx.notify();
+    }
+
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next_dark = !cx.theme().mode.is_dark();
+        // Switching to Light while on a dark-only palette returns cleanly to macOS Native Light.
+        if !next_dark && self.settings.theme_preset != ThemePreset::System {
+            self.settings.theme_preset = ThemePreset::System;
+        }
+        self.settings.dark_mode = Some(next_dark);
+        themes::apply_theme(self.settings.theme_preset, next_dark, Some(window), cx);
+        self.settings.save();
+        cx.notify();
+    }
+
+    fn toggle_bg_throttle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.background_throttle = !self.settings.background_throttle;
+        let throttled = self.settings.background_throttle && !window.is_window_active();
+        self.collector.set_throttled(throttled);
+        self.settings.save();
+        cx.notify();
+    }
+
+    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        let paused = !self.collector.is_paused();
+        self.collector.set_paused(paused);
+        cx.notify();
+    }
+
+    fn cycle_interval(&mut self, cx: &mut Context<Self>) {
+        let next_ms = match self.refresh_interval_ms {
+            500 => 1000,
+            1000 => 2000,
+            _ => 500,
+        };
+        self.refresh_interval_ms = next_ms;
+        self.settings.interval_ms = next_ms;
+        self.collector.set_interval(Duration::from_millis(next_ms));
+        self.settings.save();
+        cx.notify();
+    }
+
+    fn rebuild_process_rows(&mut self) {
+        self.process_rows = build_process_rows(
+            &self.snapshot.processes,
+            &self.search_query,
+            self.sort_key,
+            self.sort_order,
+            self.tree_mode,
+        );
+        self.process_row_sizes = Rc::new(vec![
+            size(px(1.), PROCESS_ROW_HEIGHT);
+            self.process_rows.len()
+        ]);
+    }
+
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = self.locale.strings();
+        let theme = cx.theme();
+        let paused = self.collector.is_paused();
+        let throttled = self.collector.is_throttled();
+        let is_dark = theme.mode.is_dark();
+
+        let interval_label = match self.refresh_interval_ms {
+            500 => "0.5s",
+            1000 => "1.0s",
+            _ => "2.0s",
+        };
+        let (status_dot, status_text) = if paused {
+            (theme.yellow, s.status_paused)
+        } else if throttled {
+            (theme.cyan, s.status_low_power)
+        } else {
+            (theme.green, s.status_running)
+        };
+
+        TitleBar::new().child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .pr_3()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("toggle-sidebar")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(LucideIcon::PanelLeft).small())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_sidebar(cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_bold()
+                                .text_color(theme.foreground)
+                                .child(s.app_title),
+                        )
+                        .when(!self.snapshot.cpu.brand.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(theme.muted)
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(self.snapshot.cpu.brand.clone()),
+                            )
+                        })
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_full()
+                                .bg(status_dot.opacity(0.14))
+                                .child(div().size(px(6.)).rounded_full().bg(status_dot))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(status_dot)
+                                        .child(status_text),
+                                ),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            Button::new("btn-eco")
+                                .xsmall()
+                                .icon(Icon::new(LucideIcon::Leaf).xsmall())
+                                .label(s.status_low_power)
+                                .with_variant(if self.settings.background_throttle {
+                                    gpui_kit::component::button::ButtonVariant::Secondary
+                                } else {
+                                    gpui_kit::component::button::ButtonVariant::Ghost
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_bg_throttle(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("btn-interval")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(LucideIcon::Clock).xsmall())
+                                .label(interval_label)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cycle_interval(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("btn-pause")
+                                .ghost()
+                                .xsmall()
+                                .icon(
+                                    Icon::new(if paused {
+                                        LucideIcon::Play
+                                    } else {
+                                        LucideIcon::Pause
+                                    })
+                                    .xsmall(),
+                                )
+                                .label(if paused {
+                                    s.action_resume
+                                } else {
+                                    s.action_pause
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_pause(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("btn-palette")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(LucideIcon::Palette).xsmall())
+                                .label(self.settings.theme_preset.label(s))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cycle_theme(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("btn-locale")
+                                .secondary()
+                                .xsmall()
+                                .icon(Icon::new(LucideIcon::Globe).xsmall())
+                                .label(self.locale.badge())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_locale(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("btn-theme")
+                                .ghost()
+                                .xsmall()
+                                .icon(
+                                    Icon::new(if is_dark {
+                                        LucideIcon::Sun
+                                    } else {
+                                        LucideIcon::Moon
+                                    })
+                                    .xsmall(),
+                                )
+                                .label(if is_dark {
+                                    s.action_light_mode
+                                } else {
+                                    s.action_dark_mode
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_theme(window, cx);
+                                })),
+                        ),
+                ),
+        )
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = self.locale.strings();
+        let theme = cx.theme();
+        let snap = &self.snapshot;
+
+        let cpu_badge = format_pct(snap.cpu.total_usage_pct);
+        let mem_badge = format_bytes(snap.memory.used_bytes);
+        let gpu_power_badge = snap
+            .hardware
+            .power
+            .system_watts
+            .or(snap.hardware.power.soc_watts)
+            .map(format_watts)
+            .or_else(|| snap.hardware.gpu.utilization_pct.map(format_pct))
+            .unwrap_or_default();
+        let proc_badge = snap.processes.len().to_string();
+        let active_tab = self.active_tab;
+
+        let menu = SidebarMenu::new()
+            .child(
+                SidebarMenuItem::new(MonitorTab::Overview.label(s))
+                    .id("nav-overview")
+                    .icon(Icon::new(MonitorTab::Overview.icon()))
+                    .active(active_tab == Some(MonitorTab::Overview))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_or_focus_tab(MonitorTab::Overview, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(MonitorTab::Cpu.label(s))
+                    .id("nav-cpu")
+                    .icon(Icon::new(MonitorTab::Cpu.icon()))
+                    .active(active_tab == Some(MonitorTab::Cpu))
+                    .suffix(move |_, cx| {
+                        div()
+                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(cpu_badge.clone())
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_or_focus_tab(MonitorTab::Cpu, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(MonitorTab::Memory.label(s))
+                    .id("nav-memory")
+                    .icon(Icon::new(MonitorTab::Memory.icon()))
+                    .active(active_tab == Some(MonitorTab::Memory))
+                    .suffix(move |_, cx| {
+                        div()
+                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(mem_badge.clone())
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_or_focus_tab(MonitorTab::Memory, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(MonitorTab::GpuPower.label(s))
+                    .id("nav-gpu-power")
+                    .icon(Icon::new(MonitorTab::GpuPower.icon()))
+                    .active(active_tab == Some(MonitorTab::GpuPower))
+                    .suffix(move |_, cx| {
+                        div()
+                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(gpu_power_badge.clone())
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_or_focus_tab(MonitorTab::GpuPower, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(MonitorTab::Processes.label(s))
+                    .id("nav-processes")
+                    .icon(Icon::new(MonitorTab::Processes.icon()))
+                    .active(active_tab == Some(MonitorTab::Processes))
+                    .suffix(move |_, cx| {
+                        div()
+                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(cx.theme().muted_foreground)
+                            .child(proc_badge.clone())
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_or_focus_tab(MonitorTab::Processes, cx);
+                    })),
+            )
+            .child(
+                SidebarMenuItem::new(MonitorTab::StorageNet.label(s))
+                    .id("nav-storage-net")
+                    .icon(Icon::new(MonitorTab::StorageNet.icon()))
+                    .active(active_tab == Some(MonitorTab::StorageNet))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_or_focus_tab(MonitorTab::StorageNet, cx);
+                    })),
+            );
+
+        let header = SidebarHeader::new().child(
+            v_flex()
+                .w_full()
+                .gap_0p5()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(theme.sidebar_foreground)
+                        .truncate()
+                        .child(if snap.hostname.is_empty() {
+                            s.app_title.to_string()
+                        } else {
+                            snap.hostname.clone()
+                        }),
+                )
+                .when(!self.sidebar_collapsed, |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(format!(
+                                "{} · {} {}",
+                                snap.os_version,
+                                s.uptime,
+                                format_duration(snap.uptime_secs)
+                            )),
+                    )
+                }),
+        );
+
+        let cpu_pct = snap.cpu.total_usage_pct;
+        let mem_pct = snap.memory.used_pct();
+        let footer = SidebarFooter::new().child(if self.sidebar_collapsed {
+            v_flex()
+                .w_full()
+                .items_center()
+                .child(Icon::new(LucideIcon::Activity).small())
+        } else {
+            v_flex()
+                .w_full()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(theme.muted_foreground)
+                        .child(s.sidebar_live_status),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex().justify_between().text_xs().child("CPU").child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .child(format_pct(cpu_pct)),
+                            ),
+                        )
+                        .child(
+                            Progress::new("sb-cpu")
+                                .value(cpu_pct)
+                                .color(usage_color(cpu_pct, cx))
+                                .xsmall(),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .text_xs()
+                                .child(s.tab_memory)
+                                .child(
+                                    div()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .child(format_pct(mem_pct)),
+                                ),
+                        )
+                        .child(
+                            Progress::new("sb-mem")
+                                .value(mem_pct)
+                                .color(usage_color(mem_pct, cx))
+                                .xsmall(),
+                        ),
+                )
+        });
+
+        Sidebar::new("rtop-sidebar")
+            .w(px(230.))
+            .collapsed(self.sidebar_collapsed)
+            .header(header)
+            .child(SidebarGroup::new(s.sidebar_monitor).child(menu))
+            .footer(footer)
+    }
+
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = self.locale.strings();
+        let selected_idx = self
+            .active_tab
+            .and_then(|active| self.open_tabs.iter().position(|&t| t == active));
+        let can_close = self.open_tabs.len() > 1;
+
+        let mut bar = TabBar::new("rtop-tabs")
+            .underline()
+            .small()
+            .px_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().tab_bar)
+            .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                if let Some(&tab) = this.open_tabs.get(*idx) {
+                    this.active_tab = Some(tab);
+                    cx.notify();
+                }
+            }));
+
+        if let Some(idx) = selected_idx {
+            bar = bar.selected_index(idx);
+        }
+
+        for &tab in &self.open_tabs {
+            let mut item = Tab::new()
+                .prefix(Icon::new(tab.icon()).xsmall().mr_1p5())
+                .label(tab.label(s));
+
+            if can_close {
+                let close_id = SharedString::from(format!("close-tab-{tab:?}"));
+                item = item.suffix(
+                    Button::new(close_id)
+                        .ghost()
+                        .xsmall()
+                        .compact()
+                        .icon(Icon::new(LucideIcon::X).xsmall())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(tab, cx);
+                        })),
+                );
+            }
+            bar = bar.child(item);
+        }
+
+        bar
+    }
+
+    fn render_active_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let s = self.locale.strings();
+        let entity = cx.entity();
+        let on_select_process = move |pid: u32, _window: &mut Window, cx: &mut App| {
+            entity.update(cx, |this, cx| this.inspect_process(pid, cx));
+        };
+
+        match self.active_tab {
+            Some(MonitorTab::Overview) => {
+                overview::render_overview(&self.snapshot, s, on_select_process, cx)
+                    .into_any_element()
+            }
+            Some(MonitorTab::Cpu) => {
+                cpu::render_cpu(&self.snapshot, s, on_select_process, cx).into_any_element()
+            }
+            Some(MonitorTab::Memory) => {
+                memory::render_memory(&self.snapshot, s, on_select_process, cx).into_any_element()
+            }
+            Some(MonitorTab::GpuPower) => {
+                gpu_power::render_gpu_power(&self.snapshot, s, cx).into_any_element()
+            }
+            Some(MonitorTab::Processes) => processes::render_processes(self, cx).into_any_element(),
+            Some(MonitorTab::StorageNet) => {
+                storage_net::render_storage_net(&self.snapshot, s, cx).into_any_element()
+            }
+            None => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(s.all_tabs_closed_hint),
+                )
+                .child(
+                    Button::new("reopen-overview")
+                        .primary()
+                        .small()
+                        .label(s.open_overview)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_or_focus_tab(MonitorTab::Overview, cx);
+                        })),
+                )
+                .into_any_element(),
+        }
+    }
+}
+
+impl Render for RtopApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.toggle_sidebar(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleLocale, window, cx| {
+                this.toggle_locale(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleTheme, window, cx| {
+                this.cycle_theme(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
+                this.toggle_theme(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBgThrottle, window, cx| {
+                this.toggle_bg_throttle(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TogglePause, _, cx| {
+                this.toggle_pause(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseActiveTab, _, cx| {
+                if this.open_tabs.len() > 1
+                    && let Some(active) = this.active_tab
+                {
+                    this.close_tab(active, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab1, _, cx| {
+                this.open_or_focus_tab(MonitorTab::Overview, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab2, _, cx| {
+                this.open_or_focus_tab(MonitorTab::Cpu, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab3, _, cx| {
+                this.open_or_focus_tab(MonitorTab::Memory, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab4, _, cx| {
+                this.open_or_focus_tab(MonitorTab::GpuPower, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab5, _, cx| {
+                this.open_or_focus_tab(MonitorTab::Processes, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab6, _, cx| {
+                this.open_or_focus_tab(MonitorTab::StorageNet, cx);
+            }))
+            .on_action(|_: &QuitApp, _, cx| {
+                cx.quit();
+            })
+            .child(self.render_title_bar(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_sidebar(cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.render_tab_bar(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .child(self.render_active_body(cx)),
+                            ),
+                    ),
+            )
+    }
+}
+
+fn sync_component_locale(locale: Locale) {
+    let code = match locale {
+        Locale::En => "en",
+        Locale::Zh => "zh-CN",
+    };
+    gpui_kit::component::set_locale(code);
+}

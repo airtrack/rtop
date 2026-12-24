@@ -1,0 +1,557 @@
+//! Domain types for telemetry snapshots, time-series history, and process sorting/tree display.
+
+use std::collections::{HashMap, VecDeque};
+
+use crate::i18n::Strings;
+
+/// Fixed-capacity ring buffer for rolling telemetry history.
+#[derive(Debug, Clone)]
+pub struct RingBuffer<T> {
+    cap: usize,
+    buf: VecDeque<T>,
+}
+
+impl<T> RingBuffer<T> {
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            cap,
+            buf: VecDeque::with_capacity(cap),
+        }
+    }
+
+    pub fn push(&mut self, value: T) {
+        if self.buf.len() == self.cap {
+            self.buf.pop_front();
+        }
+        self.buf.push_back(value);
+    }
+
+    pub fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+}
+
+impl<T: Clone> RingBuffer<T> {
+    pub fn to_vec(&self) -> Vec<T> {
+        self.buf.iter().cloned().collect()
+    }
+}
+
+/// One time-series sample used for dashboard charts.
+#[derive(Debug, Clone, Copy)]
+pub struct HistoryPoint {
+    pub tick: u64,
+    pub cpu_pct: f32,
+    pub mem_pct: f32,
+    pub gpu_pct: f32,
+    pub cpu_watts: f32,
+    pub gpu_watts: f32,
+    pub total_watts: f32,
+    pub net_rx_kib: f64,
+    pub net_tx_kib: f64,
+    pub disk_read_kib: f64,
+    pub disk_write_kib: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CpuCoreInfo {
+    pub index: usize,
+    pub name: String,
+    pub usage_pct: f32,
+    pub frequency_mhz: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CpuSnapshot {
+    pub brand: String,
+    pub arch: String,
+    pub physical_cores: usize,
+    pub logical_cores: usize,
+    pub perf_cores: Option<usize>,
+    pub eff_cores: Option<usize>,
+    pub total_usage_pct: f32,
+    pub load_avg: [f64; 3],
+    pub cores: Vec<CpuCoreInfo>,
+}
+
+/// Kernel memory pressure level reported by `kern.memorystatus_vm_pressure_level`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MemoryPressureLevel {
+    #[default]
+    Normal,
+    Warning,
+    Critical,
+}
+
+impl MemoryPressureLevel {
+    pub fn label(self, s: &Strings) -> &'static str {
+        match self {
+            Self::Normal => s.pressure_normal,
+            Self::Warning => s.pressure_warn,
+            Self::Critical => s.pressure_critical,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MemorySnapshot {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+    pub active_bytes: u64,
+    pub wired_bytes: u64,
+    pub compressed_bytes: u64,
+    pub cached_bytes: u64,
+    pub swap_total_bytes: u64,
+    pub swap_used_bytes: u64,
+    pub pressure_level: MemoryPressureLevel,
+}
+
+impl MemorySnapshot {
+    pub fn used_pct(&self) -> f32 {
+        if self.total_bytes == 0 {
+            return 0.0;
+        }
+        (self.used_bytes as f64 / self.total_bytes as f64 * 100.0) as f32
+    }
+
+    pub fn swap_pct(&self) -> f32 {
+        if self.swap_total_bytes == 0 {
+            return 0.0;
+        }
+        (self.swap_used_bytes as f64 / self.swap_total_bytes as f64 * 100.0) as f32
+    }
+
+    /// Estimates macOS memory pressure from wired + compressed + swap activity.
+    pub fn pressure_pct(&self) -> f32 {
+        if self.total_bytes == 0 {
+            return 0.0;
+        }
+        let non_reclaimable = self.wired_bytes.saturating_add(self.compressed_bytes);
+        let base = non_reclaimable as f64 / self.total_bytes as f64 * 100.0;
+        let swap_penalty = if self.swap_total_bytes > 0 {
+            (self.swap_used_bytes as f64 / self.swap_total_bytes as f64) * 20.0
+        } else {
+            0.0
+        };
+        (base + swap_penalty).clamp(0.0, 100.0) as f32
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DiskVolumeInfo {
+    pub name: String,
+    pub mount_point: String,
+    pub fs_type: String,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub used_bytes: u64,
+    pub is_removable: bool,
+}
+
+impl DiskVolumeInfo {
+    pub fn used_pct(&self) -> f32 {
+        if self.total_bytes == 0 {
+            return 0.0;
+        }
+        (self.used_bytes as f64 / self.total_bytes as f64 * 100.0) as f32
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NetInterfaceInfo {
+    pub name: String,
+    pub rx_bytes_per_sec: f64,
+    pub tx_bytes_per_sec: f64,
+    pub total_rx_bytes: u64,
+    pub total_tx_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessState {
+    Running,
+    Sleeping,
+    Idle,
+    Stopped,
+    Zombie,
+    Other,
+}
+
+impl ProcessState {
+    pub fn label(self, s: &Strings) -> &'static str {
+        match self {
+            Self::Running => s.proc_state_run,
+            Self::Sleeping => s.proc_state_sleep,
+            Self::Idle => s.proc_state_idle,
+            Self::Stopped => s.proc_state_stop,
+            Self::Zombie => s.proc_state_zombie,
+            Self::Other => s.proc_state_other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensorKind {
+    Cpu,
+    Gpu,
+    Battery,
+    System,
+}
+
+#[derive(Debug, Clone)]
+pub struct ThermalSensor {
+    pub name: String,
+    pub celsius: f32,
+    pub kind: SensorKind,
+}
+
+#[derive(Debug, Clone)]
+pub struct FanInfo {
+    pub index: usize,
+    pub actual_rpm: u32,
+    pub min_rpm: u32,
+    pub max_rpm: u32,
+}
+
+impl FanInfo {
+    pub fn speed_pct(&self) -> f32 {
+        if self.max_rpm <= self.min_rpm {
+            return 0.0;
+        }
+        let span = (self.max_rpm - self.min_rpm) as f32;
+        let offset = self.actual_rpm.saturating_sub(self.min_rpm) as f32;
+        (offset / span * 100.0).clamp(0.0, 100.0)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BatteryInfo {
+    pub charge_pct: f32,
+    pub is_charging: bool,
+    pub external_connected: bool,
+    pub cycle_count: Option<u32>,
+    pub health_pct: Option<f32>,
+    pub time_remaining_mins: Option<u32>,
+    pub temp_c: Option<f32>,
+    pub adapter_watts: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GpuSnapshot {
+    pub model: String,
+    pub utilization_pct: Option<f32>,
+    pub renderer_pct: Option<f32>,
+    pub tiler_pct: Option<f32>,
+    pub frequency_mhz: Option<u32>,
+    pub max_frequency_mhz: Option<u32>,
+    pub in_use_memory_bytes: Option<u64>,
+    pub alloc_memory_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PowerSnapshot {
+    pub cpu_watts: Option<f32>,
+    pub gpu_watts: Option<f32>,
+    pub ane_watts: Option<f32>,
+    pub dram_watts: Option<f32>,
+    pub soc_watts: Option<f32>,
+    pub system_watts: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HardwareSnapshot {
+    pub gpu: GpuSnapshot,
+    pub power: PowerSnapshot,
+    pub ecpu_freq_mhz: Option<u32>,
+    pub ecpu_max_mhz: Option<u32>,
+    pub ecpu_active_pct: Option<f32>,
+    pub pcpu_freq_mhz: Option<u32>,
+    pub pcpu_max_mhz: Option<u32>,
+    pub pcpu_active_pct: Option<f32>,
+    pub cpu_temp_c: Option<f32>,
+    pub gpu_temp_c: Option<f32>,
+    pub sensors: Vec<ThermalSensor>,
+    pub fans: Vec<FanInfo>,
+    pub battery: Option<BatteryInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocketEndpoint {
+    pub proto: &'static str,
+    pub local_port: u16,
+    pub remote_port: u16,
+    pub listening: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProcessFdSummary {
+    pub total_fds: usize,
+    pub socket_count: usize,
+    pub endpoints: Vec<SocketEndpoint>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub ppid: Option<u32>,
+    pub name: String,
+    pub cmd: String,
+    pub state: ProcessState,
+    pub cpu_pct: f32,
+    pub memory_bytes: u64,
+    pub virtual_bytes: u64,
+    pub disk_read_bytes: u64,
+    pub disk_write_bytes: u64,
+    pub disk_read_bps: f64,
+    pub disk_write_bps: f64,
+    pub threads: Option<u32>,
+    pub run_time_secs: u64,
+}
+
+/// Complete immutable snapshot published by the background collector.
+#[derive(Debug, Clone, Default)]
+pub struct SystemSnapshot {
+    pub hostname: String,
+    pub os_version: String,
+    pub uptime_secs: u64,
+    pub cpu: CpuSnapshot,
+    pub memory: MemorySnapshot,
+    pub hardware: HardwareSnapshot,
+    pub disks: Vec<DiskVolumeInfo>,
+    pub disk_read_bytes_per_sec: f64,
+    pub disk_write_bytes_per_sec: f64,
+    pub networks: Vec<NetInterfaceInfo>,
+    pub total_net_rx_per_sec: f64,
+    pub total_net_tx_per_sec: f64,
+    pub processes: Vec<ProcessInfo>,
+    pub history: Vec<HistoryPoint>,
+}
+
+/// Process table sort key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessSortKey {
+    Pid,
+    Name,
+    Cpu,
+    Memory,
+    DiskIo,
+    RunTime,
+}
+
+/// Sort direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortOrder {
+    Asc,
+    Desc,
+}
+
+impl SortOrder {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Asc => Self::Desc,
+            Self::Desc => Self::Asc,
+        }
+    }
+}
+
+/// Display row produced for either flat or tree process lists.
+#[derive(Debug, Clone)]
+pub struct ProcessRow {
+    pub info: ProcessInfo,
+    pub depth: usize,
+    pub tree_prefix: String,
+}
+
+/// Filters and sorts processes, optionally organizing them as an indented parent-child tree.
+pub fn build_process_rows(
+    processes: &[ProcessInfo],
+    query: &str,
+    sort_key: ProcessSortKey,
+    sort_order: SortOrder,
+    tree_mode: bool,
+) -> Vec<ProcessRow> {
+    let needle = query.trim().to_ascii_lowercase();
+
+    let matches = |p: &ProcessInfo| -> bool {
+        if needle.is_empty() {
+            return true;
+        }
+        p.pid.to_string().contains(&needle)
+            || p.name.to_ascii_lowercase().contains(&needle)
+            || p.cmd.to_ascii_lowercase().contains(&needle)
+    };
+
+    let cmp_proc = |a: &ProcessInfo, b: &ProcessInfo| {
+        let ord = match sort_key {
+            ProcessSortKey::Pid => a.pid.cmp(&b.pid),
+            ProcessSortKey::Name => a
+                .name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase()),
+            ProcessSortKey::Cpu => a.cpu_pct.total_cmp(&b.cpu_pct),
+            ProcessSortKey::Memory => a.memory_bytes.cmp(&b.memory_bytes),
+            ProcessSortKey::DiskIo => a
+                .disk_read_bytes
+                .saturating_add(a.disk_write_bytes)
+                .cmp(&b.disk_read_bytes.saturating_add(b.disk_write_bytes)),
+            ProcessSortKey::RunTime => a.run_time_secs.cmp(&b.run_time_secs),
+        };
+        let ordered = match sort_order {
+            SortOrder::Asc => ord,
+            SortOrder::Desc => ord.reverse(),
+        };
+        ordered.then_with(|| a.pid.cmp(&b.pid))
+    };
+
+    if !tree_mode {
+        let mut filtered: Vec<&ProcessInfo> = processes.iter().filter(|p| matches(p)).collect();
+        filtered.sort_by(|a, b| cmp_proc(a, b));
+        return filtered
+            .into_iter()
+            .map(|p| ProcessRow {
+                info: p.clone(),
+                depth: 0,
+                tree_prefix: String::new(),
+            })
+            .collect();
+    }
+
+    // In tree mode, build a parent -> children map over matching processes so roots stay visible.
+    let filtered: Vec<&ProcessInfo> = processes.iter().filter(|p| matches(p)).collect();
+    let visible_pids: HashMap<u32, &ProcessInfo> = filtered.iter().map(|p| (p.pid, *p)).collect();
+    let mut children: HashMap<u32, Vec<&ProcessInfo>> = HashMap::new();
+    let mut roots: Vec<&ProcessInfo> = Vec::new();
+
+    for proc in &filtered {
+        match proc.ppid {
+            Some(ppid) if ppid != proc.pid && visible_pids.contains_key(&ppid) => {
+                children.entry(ppid).or_default().push(*proc);
+            }
+            _ => roots.push(*proc),
+        }
+    }
+
+    roots.sort_by(|a, b| cmp_proc(a, b));
+    for list in children.values_mut() {
+        list.sort_by(|a, b| cmp_proc(a, b));
+    }
+
+    fn walk<'a>(
+        node: &'a ProcessInfo,
+        depth: usize,
+        prefix: &str,
+        is_last: bool,
+        children: &HashMap<u32, Vec<&'a ProcessInfo>>,
+        out: &mut Vec<ProcessRow>,
+    ) {
+        let tree_prefix = if depth == 0 {
+            String::new()
+        } else if is_last {
+            format!("{prefix}└─ ")
+        } else {
+            format!("{prefix}├─ ")
+        };
+
+        out.push(ProcessRow {
+            info: node.clone(),
+            depth,
+            tree_prefix,
+        });
+
+        if let Some(kids) = children.get(&node.pid) {
+            let next_prefix = if depth == 0 {
+                String::new()
+            } else if is_last {
+                format!("{prefix}   ")
+            } else {
+                format!("{prefix}│  ")
+            };
+            let last_idx = kids.len().saturating_sub(1);
+            for (idx, child) in kids.iter().enumerate() {
+                walk(
+                    child,
+                    depth + 1,
+                    &next_prefix,
+                    idx == last_idx,
+                    children,
+                    out,
+                );
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(filtered.len());
+    let last_root = roots.len().saturating_sub(1);
+    for (idx, root) in roots.into_iter().enumerate() {
+        walk(root, 0, "", idx == last_root, &children, &mut out);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_proc(pid: u32, ppid: Option<u32>, name: &str, cpu: f32, mem: u64) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            ppid,
+            name: name.to_string(),
+            cmd: format!("/usr/bin/{name}"),
+            state: ProcessState::Running,
+            cpu_pct: cpu,
+            memory_bytes: mem,
+            virtual_bytes: mem * 2,
+            disk_read_bytes: 0,
+            disk_write_bytes: 0,
+            disk_read_bps: 0.0,
+            disk_write_bps: 0.0,
+            threads: Some(1),
+            run_time_secs: 10,
+        }
+    }
+
+    #[test]
+    fn ring_buffer_evicts_oldest() {
+        let mut rb = RingBuffer::new(3);
+        rb.push(1);
+        rb.push(2);
+        rb.push(3);
+        rb.push(4);
+        assert_eq!(rb.len(), 3);
+        assert_eq!(rb.to_vec(), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn flat_process_sort_and_filter() {
+        let procs = vec![
+            sample_proc(10, Some(1), "alpha", 5.0, 100),
+            sample_proc(20, Some(1), "beta", 25.0, 50),
+            sample_proc(30, Some(1), "alpha-helper", 15.0, 300),
+        ];
+        let rows = build_process_rows(&procs, "alpha", ProcessSortKey::Cpu, SortOrder::Desc, false);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].info.pid, 30);
+        assert_eq!(rows[1].info.pid, 10);
+    }
+
+    #[test]
+    fn tree_process_order_and_depth() {
+        let procs = vec![
+            sample_proc(1, None, "launchd", 1.0, 100),
+            sample_proc(2, Some(1), "parent", 10.0, 200),
+            sample_proc(3, Some(2), "child", 2.0, 50),
+        ];
+        let rows = build_process_rows(&procs, "", ProcessSortKey::Pid, SortOrder::Asc, true);
+        assert_eq!(rows.len(), 3);
+        assert_eq!((rows[0].info.pid, rows[0].depth), (1, 0));
+        assert_eq!((rows[1].info.pid, rows[1].depth), (2, 1));
+        assert_eq!((rows[2].info.pid, rows[2].depth), (3, 2));
+        assert!(rows[2].tree_prefix.contains("└─"));
+    }
+}
