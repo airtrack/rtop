@@ -145,8 +145,8 @@ pub fn render_overview(
         );
     }
 
-    let mut core_strip = h_flex().flex_wrap().gap_2();
-    for core in cpu.cores.iter().take(8) {
+    let mut core_strip = h_flex().w_full().min_w_0().flex_wrap().gap_2();
+    for core in &cpu.cores {
         core_strip = core_strip.child(core_bar_tile(
             ("ov-core", core.index),
             &core.name,
@@ -156,18 +156,26 @@ pub fn render_overview(
         ));
     }
 
-    let mut disk_strip = v_flex().gap_2();
-    for (idx, disk) in snapshot.disks.iter().take(3).enumerate() {
+    let mut disk_strip = v_flex().w_full().min_w_0().gap_2();
+    for (idx, disk) in snapshot.disks.iter().take(4).enumerate() {
         let pct = disk.used_pct();
         disk_strip = disk_strip.child(
             v_flex()
+                .w_full()
+                .min_w_0()
                 .gap_1()
                 .child(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .font_medium()
                                 .text_color(theme.foreground)
@@ -175,6 +183,8 @@ pub fn render_overview(
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_xs()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.muted_foreground)
@@ -261,7 +271,7 @@ pub fn render_overview(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::Cpu,
                             cpu_color,
@@ -290,7 +300,7 @@ pub fn render_overview(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::MemoryStick,
                             mem_color,
@@ -374,7 +384,7 @@ pub fn render_overview(
                         )),
                 ),
         )
-        // Row 3: Network & Disk I/O card + Top Processes card
+        // Row 3: Network & Storage card + Top Processes card
         .child(
             h_flex()
                 .w_full()
@@ -383,11 +393,11 @@ pub fn render_overview(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::Network,
                             theme.cyan,
-                            s.network_throughput,
+                            s.network_and_storage,
                             Some(
                                 format!(
                                     "R {}  W {}",
@@ -415,7 +425,7 @@ pub fn render_overview(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::List,
                             theme.blue,

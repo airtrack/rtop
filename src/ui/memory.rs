@@ -226,7 +226,7 @@ pub fn render_memory(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::Activity,
                             theme.magenta,

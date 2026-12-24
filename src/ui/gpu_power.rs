@@ -393,7 +393,7 @@ pub fn render_gpu_power(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::Sparkles,
                             theme.magenta,
@@ -468,7 +468,7 @@ pub fn render_gpu_power(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::Zap,
                             theme.yellow,
@@ -497,7 +497,7 @@ pub fn render_gpu_power(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::Cpu,
                             theme.blue,
@@ -510,7 +510,7 @@ pub fn render_gpu_power(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::Thermometer,
                             temp_accent,

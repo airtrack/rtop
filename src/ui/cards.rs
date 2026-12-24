@@ -48,6 +48,8 @@ pub fn pressure_color(level: MemoryPressureLevel, cx: &App) -> Hsla {
 pub fn card(cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
+        .min_w_0()
+        .overflow_hidden()
         .bg(theme.group_box)
         .border_1()
         .border_color(theme.border)
@@ -67,16 +69,20 @@ pub fn card_header(
     let theme = cx.theme();
     h_flex()
         .w_full()
+        .min_w_0()
         .items_center()
         .justify_between()
         .gap_2()
         .child(
             h_flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap_2()
                 .child(
                     div()
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
                         .justify_center()
                         .size(px(24.))
@@ -87,6 +93,8 @@ pub fn card_header(
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_sm()
                         .font_semibold()
                         .text_color(theme.foreground)
@@ -96,6 +104,8 @@ pub fn card_header(
         .when_some(trailing, |this, text| {
             this.child(
                 div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_xs()
                     .font_family(theme.mono_font_family.clone())
                     .text_color(theme.muted_foreground)
@@ -470,7 +480,7 @@ pub fn core_bar_tile(
     };
 
     v_flex()
-        .min_w(px(110.))
+        .min_w(px(88.))
         .flex_1()
         .p_2()
         .gap_1p5()

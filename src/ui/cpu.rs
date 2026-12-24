@@ -212,7 +212,7 @@ pub fn render_cpu(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::Cpu,
                             theme.cyan,

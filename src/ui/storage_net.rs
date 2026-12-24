@@ -18,12 +18,15 @@ pub fn render_storage_net(
 ) -> impl IntoElement {
     let theme = cx.theme();
 
-    let mut volume_cards = v_flex().gap_2p5();
+    let mut volume_cards = v_flex().w_full().min_w_0().gap_2p5();
     for (idx, vol) in snapshot.disks.iter().enumerate() {
         let pct = vol.used_pct();
         let bar_color = usage_color(pct, cx);
         volume_cards = volume_cards.child(
             v_flex()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .p_3()
                 .gap_2()
                 .rounded_lg()
@@ -32,14 +35,21 @@ pub fn render_storage_net(
                 .border_color(theme.border.opacity(0.6))
                 .child(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .child(
                             h_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .items_center()
                                 .gap_2()
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_sm()
                                         .font_semibold()
                                         .text_color(theme.foreground)
@@ -47,6 +57,7 @@ pub fn render_storage_net(
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .px_1p5()
                                         .py_0p5()
                                         .rounded_sm()
@@ -59,6 +70,8 @@ pub fn render_storage_net(
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_xs()
                                 .font_semibold()
                                 .font_family(theme.mono_font_family.clone())
@@ -74,28 +87,40 @@ pub fn render_storage_net(
                 )
                 .child(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
                         .items_center()
                         .justify_between()
+                        .gap_3()
                         .text_xs()
                         .font_family(theme.mono_font_family.clone())
                         .text_color(theme.muted_foreground)
-                        .child(vol.mount_point.clone())
-                        .child(format!(
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(vol.mount_point.clone()),
+                        )
+                        .child(div().flex_shrink_0().whitespace_nowrap().child(format!(
                             "{}: {}  ·  {}: {}",
                             s.disk_used,
                             format_bytes(vol.used_bytes),
                             s.disk_free,
                             format_bytes(vol.available_bytes),
-                        )),
+                        ))),
                 ),
         );
     }
 
-    let mut iface_cards = v_flex().gap_2();
+    let mut iface_cards = v_flex().w_full().min_w_0().gap_2();
     for iface in &snapshot.networks {
         iface_cards =
             iface_cards.child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .p_3()
                     .gap_1p5()
                     .rounded_lg()
@@ -104,10 +129,16 @@ pub fn render_storage_net(
                     .border_color(theme.border.opacity(0.6))
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
+                            .gap_2()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_sm()
                                     .font_semibold()
                                     .font_family(theme.mono_font_family.clone())
@@ -116,17 +147,18 @@ pub fn render_storage_net(
                             )
                             .child(
                                 h_flex()
+                                    .flex_shrink_0()
                                     .gap_3()
                                     .text_xs()
                                     .font_family(theme.mono_font_family.clone())
-                                    .child(div().text_color(theme.cyan).child(format!(
-                                        "↓ {}",
-                                        format_rate(iface.rx_bytes_per_sec)
-                                    )))
-                                    .child(div().text_color(theme.green).child(format!(
-                                        "↑ {}",
-                                        format_rate(iface.tx_bytes_per_sec)
-                                    ))),
+                                    .child(div().whitespace_nowrap().text_color(theme.cyan).child(
+                                        format!("↓ {}", format_rate(iface.rx_bytes_per_sec)),
+                                    ))
+                                    .child(
+                                        div().whitespace_nowrap().text_color(theme.green).child(
+                                            format!("↑ {}", format_rate(iface.tx_bytes_per_sec)),
+                                        ),
+                                    ),
                             ),
                     )
                     .child(key_value_row(
@@ -156,7 +188,7 @@ pub fn render_storage_net(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::Network,
                             theme.cyan,
@@ -187,7 +219,7 @@ pub fn render_storage_net(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::HardDrive,
                             theme.blue,
@@ -226,7 +258,7 @@ pub fn render_storage_net(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::HardDrive,
                             theme.blue,
@@ -239,7 +271,7 @@ pub fn render_storage_net(
                 .child(
                     card(cx)
                         .flex_1()
-                        .min_w(px(340.))
+                        .min_w_0()
                         .child(card_header(
                             LucideIcon::Network,
                             theme.cyan,
