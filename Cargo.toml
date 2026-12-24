@@ -8,3 +8,6 @@ description = "Native macOS system monitor and task manager built with Rust and 
 gpui-kit = "1.1"
 libc = "0.2"
 sysinfo = "0.40"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"

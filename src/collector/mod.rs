@@ -2,6 +2,7 @@
 
 pub mod apple;
 pub mod macos;
+pub mod netstats;
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -164,6 +165,7 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
     let mut gpus = Gpus::new_with_refreshed_list().ok();
     let mut components = Components::new_with_refreshed_list().ok();
     let mut apple_hw = apple::AppleTelemetry::new();
+    let proc_net_monitor = netstats::ProcessNetMonitor::new();
 
     let hostname = System::host_name().unwrap_or_else(|_| "macOS".to_string());
     let os_version = System::long_os_version()
@@ -253,7 +255,13 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
         let (processes, disk_read_bps, disk_write_bps) = if hidden {
             (Vec::new(), 0.0, 0.0)
         } else {
-            collect_processes(&sys, dt_secs, &mut prev_proc_counters, &mut uid_cache)
+            collect_processes(
+                &sys,
+                dt_secs,
+                proc_net_monitor.as_ref(),
+                &mut prev_proc_counters,
+                &mut uid_cache,
+            )
         };
 
         tick = tick.wrapping_add(1);
@@ -544,6 +552,8 @@ fn collect_networks(networks: &Networks, dt_secs: f64) -> (Vec<NetInterfaceInfo>
 struct PrevProcCounters {
     disk_read: u64,
     disk_write: u64,
+    net_rx_bytes: u64,
+    net_tx_bytes: u64,
     idle_wakeups: u64,
     interrupt_wakeups: u64,
     billed_energy_nj: u64,
@@ -553,10 +563,15 @@ struct PrevProcCounters {
 fn collect_processes(
     sys: &System,
     dt_secs: f64,
+    proc_net_monitor: Option<&netstats::ProcessNetMonitor>,
     prev_counters: &mut HashMap<u32, PrevProcCounters>,
     uid_cache: &mut HashMap<u32, String>,
 ) -> (Vec<ProcessInfo>, f64, f64) {
     let kinfo_table = macos::read_all_kinfo_procs();
+    let live_pids: HashSet<u32> = sys.processes().keys().map(|pid| pid.as_u32()).collect();
+    let net_by_pid = proc_net_monitor
+        .map(|m| m.sample(&live_pids))
+        .unwrap_or_default();
     let mut read_delta_total: u64 = 0;
     let mut write_delta_total: u64 = 0;
     let mut next_counters = HashMap::with_capacity(sys.processes().len());
@@ -616,6 +631,7 @@ fn collect_processes(
             .unwrap_or(disk.total_written_bytes);
         let disk_logical_writes = rusage.map(|r| r.logical_writes).unwrap_or(disk_write_bytes);
 
+        let net_counts = net_by_pid.get(&pid_u32).copied().unwrap_or_default();
         let idle_wakeups_total = rusage.map(|r| r.idle_wakeups).unwrap_or(0);
         let interrupt_wakeups_total = rusage.map(|r| r.interrupt_wakeups).unwrap_or(0);
         let billed_energy_nj = rusage.map(|r| r.billed_energy_nj).unwrap_or(0);
@@ -625,6 +641,8 @@ fn collect_processes(
         let (
             proc_read_delta,
             proc_write_delta,
+            net_rx_delta,
+            net_tx_delta,
             idle_wkup_delta,
             int_wkup_delta,
             energy_delta_nj,
@@ -633,18 +651,22 @@ fn collect_processes(
             Some(prev) => (
                 disk_read_bytes.saturating_sub(prev.disk_read),
                 disk_write_bytes.saturating_sub(prev.disk_write),
+                net_counts.rx_bytes.saturating_sub(prev.net_rx_bytes),
+                net_counts.tx_bytes.saturating_sub(prev.net_tx_bytes),
                 idle_wakeups_total.saturating_sub(prev.idle_wakeups),
                 interrupt_wakeups_total.saturating_sub(prev.interrupt_wakeups),
                 billed_energy_nj.saturating_sub(prev.billed_energy_nj),
                 csw_total.saturating_sub(prev.context_switches),
             ),
-            None => (disk.read_bytes, disk.written_bytes, 0, 0, 0, 0),
+            None => (disk.read_bytes, disk.written_bytes, 0, 0, 0, 0, 0, 0),
         };
         next_counters.insert(
             pid_u32,
             PrevProcCounters {
                 disk_read: disk_read_bytes,
                 disk_write: disk_write_bytes,
+                net_rx_bytes: net_counts.rx_bytes,
+                net_tx_bytes: net_counts.tx_bytes,
                 idle_wakeups: idle_wakeups_total,
                 interrupt_wakeups: interrupt_wakeups_total,
                 billed_energy_nj,
@@ -720,6 +742,12 @@ fn collect_processes(
             disk_logical_writes,
             disk_read_bps: proc_read_delta as f64 / dt_secs,
             disk_write_bps: proc_write_delta as f64 / dt_secs,
+            net_rx_bytes: net_counts.rx_bytes,
+            net_tx_bytes: net_counts.tx_bytes,
+            net_rx_packets: net_counts.rx_packets,
+            net_tx_packets: net_counts.tx_packets,
+            net_rx_bps: net_rx_delta as f64 / dt_secs,
+            net_tx_bps: net_tx_delta as f64 / dt_secs,
             idle_wakeups_total,
             idle_wakeups_per_sec,
             interrupt_wakeups_total,

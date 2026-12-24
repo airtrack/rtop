@@ -335,15 +335,17 @@ pub enum ProcessColumnPreset {
     Memory,
     Energy,
     Disk,
+    Network,
 }
 
 impl ProcessColumnPreset {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Overview,
         Self::Cpu,
         Self::Memory,
         Self::Energy,
         Self::Disk,
+        Self::Network,
     ];
 
     /// Returns the natural default sort column when switching into this perspective.
@@ -353,6 +355,7 @@ impl ProcessColumnPreset {
             Self::Memory => ProcessSortKey::Memory,
             Self::Energy => ProcessSortKey::EnergyImpact,
             Self::Disk => ProcessSortKey::DiskIo,
+            Self::Network => ProcessSortKey::NetTotal,
         }
     }
 }
@@ -382,6 +385,12 @@ pub struct ProcessInfo {
     pub disk_logical_writes: u64,
     pub disk_read_bps: f64,
     pub disk_write_bps: f64,
+    pub net_rx_bytes: u64,
+    pub net_tx_bytes: u64,
+    pub net_rx_packets: u64,
+    pub net_tx_packets: u64,
+    pub net_rx_bps: f64,
+    pub net_tx_bps: f64,
     pub idle_wakeups_total: u64,
     pub idle_wakeups_per_sec: f64,
     pub interrupt_wakeups_total: u64,
@@ -450,6 +459,13 @@ pub enum ProcessSortKey {
     DiskWriteTotal,
     DiskLogicalWrites,
     DiskIo,
+    NetRxRate,
+    NetTxRate,
+    NetRxBytes,
+    NetTxBytes,
+    NetRxPackets,
+    NetTxPackets,
+    NetTotal,
     RunTime,
 }
 
@@ -498,6 +514,8 @@ pub fn build_process_rows(
                 p.cpu_pct > 0.1
                     || p.disk_read_bps > 0.0
                     || p.disk_write_bps > 0.0
+                    || p.net_rx_bps > 0.0
+                    || p.net_tx_bps > 0.0
                     || p.energy_mw > 0.5
                     || p.state == ProcessState::Running
             }
@@ -573,6 +591,25 @@ pub fn build_process_rows(
                     a.disk_read_bytes
                         .saturating_add(a.disk_write_bytes)
                         .cmp(&b.disk_read_bytes.saturating_add(b.disk_write_bytes))
+                }),
+            ProcessSortKey::NetRxRate => a
+                .net_rx_bps
+                .total_cmp(&b.net_rx_bps)
+                .then_with(|| a.net_rx_bytes.cmp(&b.net_rx_bytes)),
+            ProcessSortKey::NetTxRate => a
+                .net_tx_bps
+                .total_cmp(&b.net_tx_bps)
+                .then_with(|| a.net_tx_bytes.cmp(&b.net_tx_bytes)),
+            ProcessSortKey::NetRxBytes => a.net_rx_bytes.cmp(&b.net_rx_bytes),
+            ProcessSortKey::NetTxBytes => a.net_tx_bytes.cmp(&b.net_tx_bytes),
+            ProcessSortKey::NetRxPackets => a.net_rx_packets.cmp(&b.net_rx_packets),
+            ProcessSortKey::NetTxPackets => a.net_tx_packets.cmp(&b.net_tx_packets),
+            ProcessSortKey::NetTotal => (a.net_rx_bps + a.net_tx_bps)
+                .total_cmp(&(b.net_rx_bps + b.net_tx_bps))
+                .then_with(|| {
+                    a.net_rx_bytes
+                        .saturating_add(a.net_tx_bytes)
+                        .cmp(&b.net_rx_bytes.saturating_add(b.net_tx_bytes))
                 }),
             ProcessSortKey::RunTime => a.run_time_secs.cmp(&b.run_time_secs),
         };
@@ -697,6 +734,12 @@ mod tests {
             disk_logical_writes: 0,
             disk_read_bps: 0.0,
             disk_write_bps: 0.0,
+            net_rx_bytes: 0,
+            net_tx_bytes: 0,
+            net_rx_packets: 0,
+            net_tx_packets: 0,
+            net_rx_bps: 0.0,
+            net_tx_bps: 0.0,
             idle_wakeups_total: 0,
             idle_wakeups_per_sec: 0.0,
             interrupt_wakeups_total: 0,

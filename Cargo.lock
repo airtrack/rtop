@@ -5700,6 +5700,7 @@ dependencies = [
 name = "rtop"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
  "gpui-kit",
  "libc",
  "sysinfo 0.40.5",

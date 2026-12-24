@@ -50,6 +50,12 @@ enum ProcessColumn {
     DiskReadTotal,
     DiskWriteTotal,
     DiskLogicalWrites,
+    NetRxRate,
+    NetTxRate,
+    NetRxBytes,
+    NetTxBytes,
+    NetRxPackets,
+    NetTxPackets,
     Pid,
     User,
     Kind,
@@ -118,6 +124,19 @@ const COLS_DISK: &[ProcessColumn] = &[
     ProcessColumn::Kind,
 ];
 
+const COLS_NETWORK: &[ProcessColumn] = &[
+    ProcessColumn::Name,
+    ProcessColumn::NetRxRate,
+    ProcessColumn::NetTxRate,
+    ProcessColumn::NetRxBytes,
+    ProcessColumn::NetTxBytes,
+    ProcessColumn::NetRxPackets,
+    ProcessColumn::NetTxPackets,
+    ProcessColumn::Pid,
+    ProcessColumn::User,
+    ProcessColumn::Kind,
+];
+
 fn columns_for_preset(preset: ProcessColumnPreset) -> &'static [ProcessColumn] {
     match preset {
         ProcessColumnPreset::Overview => COLS_OVERVIEW,
@@ -125,6 +144,7 @@ fn columns_for_preset(preset: ProcessColumnPreset) -> &'static [ProcessColumn] {
         ProcessColumnPreset::Memory => COLS_MEMORY,
         ProcessColumnPreset::Energy => COLS_ENERGY,
         ProcessColumnPreset::Disk => COLS_DISK,
+        ProcessColumnPreset::Network => COLS_NETWORK,
     }
 }
 
@@ -152,6 +172,12 @@ impl ProcessColumn {
             Self::DiskReadTotal => "col-disk-r-total",
             Self::DiskWriteTotal => "col-disk-w-total",
             Self::DiskLogicalWrites => "col-disk-log-wr",
+            Self::NetRxRate => "col-net-rx-rate",
+            Self::NetTxRate => "col-net-tx-rate",
+            Self::NetRxBytes => "col-net-rx-bytes",
+            Self::NetTxBytes => "col-net-tx-bytes",
+            Self::NetRxPackets => "col-net-rx-pkts",
+            Self::NetTxPackets => "col-net-tx-pkts",
             Self::Pid => "col-pid",
             Self::User => "col-user",
             Self::Kind => "col-kind",
@@ -181,6 +207,12 @@ impl ProcessColumn {
             Self::DiskReadTotal => s.col_disk_read_total,
             Self::DiskWriteTotal => s.col_disk_write_total,
             Self::DiskLogicalWrites => s.col_disk_logical_writes,
+            Self::NetRxRate => s.col_net_rx_rate,
+            Self::NetTxRate => s.col_net_tx_rate,
+            Self::NetRxBytes => s.col_net_rx_bytes,
+            Self::NetTxBytes => s.col_net_tx_bytes,
+            Self::NetRxPackets => s.col_net_rx_pkts,
+            Self::NetTxPackets => s.col_net_tx_pkts,
             Self::Pid => s.col_pid,
             Self::User => s.col_user,
             Self::Kind => s.col_kind,
@@ -210,6 +242,12 @@ impl ProcessColumn {
             Self::DiskReadTotal => ProcessSortKey::DiskReadTotal,
             Self::DiskWriteTotal => ProcessSortKey::DiskWriteTotal,
             Self::DiskLogicalWrites => ProcessSortKey::DiskLogicalWrites,
+            Self::NetRxRate => ProcessSortKey::NetRxRate,
+            Self::NetTxRate => ProcessSortKey::NetTxRate,
+            Self::NetRxBytes => ProcessSortKey::NetRxBytes,
+            Self::NetTxBytes => ProcessSortKey::NetTxBytes,
+            Self::NetRxPackets => ProcessSortKey::NetRxPackets,
+            Self::NetTxPackets => ProcessSortKey::NetTxPackets,
             Self::Pid => ProcessSortKey::Pid,
             Self::User => ProcessSortKey::User,
             Self::Kind => ProcessSortKey::Kind,
@@ -232,6 +270,9 @@ impl ProcessColumn {
             Self::BilledEnergy => Some(px(66.)),
             Self::DiskReadRate | Self::DiskWriteRate => Some(px(70.)),
             Self::DiskReadTotal | Self::DiskWriteTotal | Self::DiskLogicalWrites => Some(px(72.)),
+            Self::NetRxRate | Self::NetTxRate => Some(px(70.)),
+            Self::NetRxBytes | Self::NetTxBytes => Some(px(74.)),
+            Self::NetRxPackets | Self::NetTxPackets => Some(px(60.)),
             Self::Pid => Some(px(52.)),
             Self::User => Some(px(74.)),
             Self::Kind => Some(px(48.)),
@@ -406,6 +447,44 @@ impl ProcessColumn {
                 .font_family(mono)
                 .text_color(theme.muted_foreground)
                 .child(format_bytes(proc.disk_logical_writes)),
+            Self::NetRxRate => base
+                .text_right()
+                .font_family(mono)
+                .text_color(if proc.net_rx_bps > 0.0 {
+                    theme.cyan
+                } else {
+                    theme.muted_foreground
+                })
+                .child(format_rate(proc.net_rx_bps)),
+            Self::NetTxRate => base
+                .text_right()
+                .font_family(mono)
+                .text_color(if proc.net_tx_bps > 0.0 {
+                    theme.green
+                } else {
+                    theme.muted_foreground
+                })
+                .child(format_rate(proc.net_tx_bps)),
+            Self::NetRxBytes => base
+                .text_right()
+                .font_family(mono)
+                .text_color(theme.foreground)
+                .child(format_bytes(proc.net_rx_bytes)),
+            Self::NetTxBytes => base
+                .text_right()
+                .font_family(mono)
+                .text_color(theme.muted_foreground)
+                .child(format_bytes(proc.net_tx_bytes)),
+            Self::NetRxPackets => base
+                .text_right()
+                .font_family(mono)
+                .text_color(theme.muted_foreground)
+                .child(format_count(proc.net_rx_packets)),
+            Self::NetTxPackets => base
+                .text_right()
+                .font_family(mono)
+                .text_color(theme.muted_foreground)
+                .child(format_count(proc.net_tx_packets)),
             Self::Pid => base
                 .text_right()
                 .font_family(mono)
@@ -485,6 +564,7 @@ fn preset_label(preset: ProcessColumnPreset, s: &'static Strings) -> &'static st
         ProcessColumnPreset::Memory => s.proc_preset_memory,
         ProcessColumnPreset::Energy => s.proc_preset_energy,
         ProcessColumnPreset::Disk => s.proc_preset_disk,
+        ProcessColumnPreset::Network => s.proc_preset_network,
     }
 }
 
@@ -833,6 +913,15 @@ fn render_summary_footer(app: &RtopApp, s: &'static Strings, cx: &App) -> Div {
                 format_rate(snap.disk_read_bytes_per_sec),
                 format_rate(snap.disk_write_bytes_per_sec),
             ),
+            theme.blue,
+        ))
+        .child(stat_chip(
+            s.proc_preset_network,
+            format!(
+                "↓ {} · ↑ {}",
+                format_rate(snap.total_net_rx_per_sec),
+                format_rate(snap.total_net_tx_per_sec),
+            ),
             theme.cyan,
         ))
 }
@@ -1169,6 +1258,33 @@ fn render_inspector(
                     .child(key_value_row(
                         s.inspector_logical_writes,
                         format_bytes(proc.disk_logical_writes),
+                        cx,
+                    ))
+                    .child(key_value_row(
+                        s.inspector_net_rate,
+                        format!(
+                            "↓ {} · ↑ {}",
+                            format_rate(proc.net_rx_bps),
+                            format_rate(proc.net_tx_bps),
+                        ),
+                        cx,
+                    ))
+                    .child(key_value_row(
+                        s.inspector_net_rx,
+                        format!(
+                            "{} ({})",
+                            format_bytes(proc.net_rx_bytes),
+                            format_count(proc.net_rx_packets),
+                        ),
+                        cx,
+                    ))
+                    .child(key_value_row(
+                        s.inspector_net_tx,
+                        format!(
+                            "{} ({})",
+                            format_bytes(proc.net_tx_bytes),
+                            format_count(proc.net_tx_packets),
+                        ),
                         cx,
                     ))
                     .child(key_value_row(s.inspector_open_fds, open_fds_text, cx)),

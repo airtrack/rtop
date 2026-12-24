@@ -423,8 +423,8 @@ impl MacStatusBar {
                 add_action_item(menu, target, "CPU", TAG_TAB_CPU),
                 add_action_item(menu, target, "Memory", TAG_TAB_MEMORY),
                 add_action_item(menu, target, "GPU & Power", TAG_TAB_GPU_POWER),
-                add_action_item(menu, target, "Processes", TAG_TAB_PROCESSES),
                 add_action_item(menu, target, "Storage & Net", TAG_TAB_STORAGE_NET),
+                add_action_item(menu, target, "Processes", TAG_TAB_PROCESSES),
             ];
             add_separator(menu);
 
@@ -542,8 +542,8 @@ impl MacStatusBar {
                 s.tab_cpu,
                 s.tab_memory,
                 s.tab_gpu_power,
-                s.tab_processes,
                 s.tab_storage_net,
+                s.tab_processes,
             ];
             for (item, label) in self.tab_items.iter().zip(tab_labels) {
                 set_item_title(*item, label);

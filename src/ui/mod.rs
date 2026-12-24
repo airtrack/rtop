@@ -165,8 +165,8 @@ pub fn sync_app_menus(locale: Locale, cx: &mut App) {
             MenuItem::action(s.tab_cpu, SelectTab2),
             MenuItem::action(s.tab_memory, SelectTab3),
             MenuItem::action(s.tab_gpu_power, SelectTab4),
-            MenuItem::action(s.tab_processes, SelectTab5),
-            MenuItem::action(s.tab_storage_net, SelectTab6),
+            MenuItem::action(s.tab_storage_net, SelectTab5),
+            MenuItem::action(s.tab_processes, SelectTab6),
             MenuItem::separator(),
             MenuItem::action(s.menu_close_tab, CloseActiveTab),
         ]),
@@ -191,8 +191,8 @@ impl MonitorTab {
         Self::Cpu,
         Self::Memory,
         Self::GpuPower,
-        Self::Processes,
         Self::StorageNet,
+        Self::Processes,
     ];
 
     pub fn label(self, s: &Strings) -> &'static str {
@@ -844,6 +844,15 @@ impl RtopApp {
                     })),
             )
             .child(
+                SidebarMenuItem::new(MonitorTab::StorageNet.label(s))
+                    .id("nav-storage-net")
+                    .icon(Icon::new(MonitorTab::StorageNet.icon()))
+                    .active(active_tab == Some(MonitorTab::StorageNet))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_or_focus_tab(MonitorTab::StorageNet, cx);
+                    })),
+            )
+            .child(
                 SidebarMenuItem::new(MonitorTab::Processes.label(s))
                     .id("nav-processes")
                     .icon(Icon::new(MonitorTab::Processes.icon()))
@@ -859,15 +868,6 @@ impl RtopApp {
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_or_focus_tab(MonitorTab::Processes, cx);
-                    })),
-            )
-            .child(
-                SidebarMenuItem::new(MonitorTab::StorageNet.label(s))
-                    .id("nav-storage-net")
-                    .icon(Icon::new(MonitorTab::StorageNet.icon()))
-                    .active(active_tab == Some(MonitorTab::StorageNet))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_or_focus_tab(MonitorTab::StorageNet, cx);
                     })),
             );
 
@@ -1209,10 +1209,10 @@ impl Render for RtopApp {
                 this.open_or_focus_tab(MonitorTab::GpuPower, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectTab5, _, cx| {
-                this.open_or_focus_tab(MonitorTab::Processes, cx);
+                this.open_or_focus_tab(MonitorTab::StorageNet, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectTab6, _, cx| {
-                this.open_or_focus_tab(MonitorTab::StorageNet, cx);
+                this.open_or_focus_tab(MonitorTab::Processes, cx);
             }))
             .child(self.render_title_bar(cx))
             .child(
