@@ -61,14 +61,13 @@ func renderIconPng(pixels: Int) -> Data {
     ctx.clip()
 
     let bgColors = [
-        CGColor(red: 0.118, green: 0.133, blue: 0.208, alpha: 1.0),
-        CGColor(red: 0.082, green: 0.094, blue: 0.157, alpha: 1.0),
-        CGColor(red: 0.051, green: 0.063, blue: 0.110, alpha: 1.0),
+        CGColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 1.0),
+        CGColor(red: 0.949, green: 0.957, blue: 0.973, alpha: 1.0),
     ] as CFArray
-    let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 0.55, 1.0])!
-    ctx.drawLinearGradient(bgGrad, start: CGPoint(x: 64, y: 64), end: CGPoint(x: 960, y: 960), options: [])
+    let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 1.0])!
+    ctx.drawLinearGradient(bgGrad, start: CGPoint(x: 512, y: 64), end: CGPoint(x: 512, y: 960), options: [])
 
-    ctx.setStrokeColor(CGColor(red: 0.20, green: 0.255, blue: 0.333, alpha: 0.45))
+    ctx.setStrokeColor(CGColor(red: 0.580, green: 0.639, blue: 0.722, alpha: 0.35))
     ctx.setLineWidth(4)
     for y in [300.0, 440.0, 580.0, 720.0] {
         ctx.move(to: CGPoint(x: 168, y: y))
@@ -98,8 +97,8 @@ func renderIconPng(pixels: Int) -> Data {
     ctx.addPath(areaPath)
     ctx.clip()
     let areaColors = [
-        CGColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 0.40),
-        CGColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 0.02),
+        CGColor(red: 0.000, green: 0.478, blue: 1.000, alpha: 0.24),
+        CGColor(red: 0.000, green: 0.478, blue: 1.000, alpha: 0.02),
     ] as CFArray
     let areaGrad = CGGradient(colorsSpace: colorSpace, colors: areaColors, locations: [0.0, 1.0])!
     ctx.drawLinearGradient(areaGrad, start: CGPoint(x: 0, y: 280), end: CGPoint(x: 0, y: 720), options: [])
@@ -111,28 +110,28 @@ func renderIconPng(pixels: Int) -> Data {
     for pt in points.dropFirst() {
         wavePath.addLine(to: pt)
     }
-    let stroked = wavePath.copy(strokingWithWidth: 26, lineCap: .round, lineJoin: .round, miterLimit: 10)
+    let stroked = wavePath.copy(strokingWithWidth: 28, lineCap: .round, lineJoin: .round, miterLimit: 10)
     ctx.addPath(stroked)
     ctx.clip()
     let waveColors = [
-        CGColor(red: 0.220, green: 0.741, blue: 0.973, alpha: 1.0),
-        CGColor(red: 0.506, green: 0.549, blue: 0.973, alpha: 1.0),
-        CGColor(red: 0.957, green: 0.447, blue: 0.714, alpha: 1.0),
+        CGColor(red: 0.000, green: 0.478, blue: 1.000, alpha: 1.0),
+        CGColor(red: 0.345, green: 0.337, blue: 0.839, alpha: 1.0),
+        CGColor(red: 0.686, green: 0.322, blue: 0.871, alpha: 1.0),
     ] as CFArray
-    let waveGrad = CGGradient(colorsSpace: colorSpace, colors: waveColors, locations: [0.0, 0.5, 1.0])!
+    let waveGrad = CGGradient(colorsSpace: colorSpace, colors: waveColors, locations: [0.0, 0.52, 1.0])!
     ctx.drawLinearGradient(waveGrad, start: CGPoint(x: 168, y: 0), end: CGPoint(x: 856, y: 0), options: [])
     ctx.restoreGState()
 
-    ctx.setFillColor(CGColor(red: 0.753, green: 0.518, blue: 0.988, alpha: 1.0))
+    ctx.setFillColor(CGColor(red: 0.345, green: 0.337, blue: 0.839, alpha: 1.0))
     ctx.fillEllipse(in: CGRect(x: 635 - 24, y: 280 - 24, width: 48, height: 48))
     ctx.setFillColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0))
     ctx.fillEllipse(in: CGRect(x: 635 - 11, y: 280 - 11, width: 22, height: 22))
 
     let bars: [(CGFloat, CGFloat, CGColor)] = [
-        (168, 144, CGColor(red: 0.220, green: 0.741, blue: 0.973, alpha: 1.0)),
-        (336, 144, CGColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1.0)),
-        (504, 144, CGColor(red: 0.655, green: 0.545, blue: 0.980, alpha: 1.0)),
-        (672, 184, CGColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 1.0)),
+        (168, 144, CGColor(red: 0.000, green: 0.478, blue: 1.000, alpha: 1.0)),
+        (336, 144, CGColor(red: 0.196, green: 0.678, blue: 0.902, alpha: 1.0)),
+        (504, 144, CGColor(red: 0.686, green: 0.322, blue: 0.871, alpha: 1.0)),
+        (672, 184, CGColor(red: 0.204, green: 0.780, blue: 0.349, alpha: 1.0)),
     ]
     for (x, w, color) in bars {
         let pill = CGPath(roundedRect: CGRect(x: x, y: 772, width: w, height: 36), cornerWidth: 18, cornerHeight: 18, transform: nil)
@@ -144,7 +143,7 @@ func renderIconPng(pixels: Int) -> Data {
 
     let rimRect = CGRect(x: 68, y: 68, width: 888, height: 888)
     let rimPath = CGPath(roundedRect: rimRect, cornerWidth: 201, cornerHeight: 201, transform: nil)
-    ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.16))
+    ctx.setStrokeColor(CGColor(red: 0.059, green: 0.090, blue: 0.165, alpha: 0.10))
     ctx.setLineWidth(8)
     ctx.addPath(rimPath)
     ctx.strokePath()

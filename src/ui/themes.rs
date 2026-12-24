@@ -23,6 +23,25 @@ struct Palette {
     red: u32,
 }
 
+/// Authentic macOS Dark Aqua palette (HIG window `#1E1E1E`, cards `#262626`, Apple system accents).
+const MACOS_DARK: Palette = Palette {
+    bg: 0x1e1e1e,
+    surface: 0x262626,
+    sidebar: 0x242426,
+    elevated: 0x323235,
+    border: 0x38383a,
+    fg: 0xebebf0,
+    muted_fg: 0x98989d,
+    primary: 0x0a84ff,
+    primary_fg: 0xffffff,
+    blue: 0x0a84ff,
+    cyan: 0x64d2ff,
+    green: 0x30d158,
+    yellow: 0xff9f0a,
+    magenta: 0xbf5af2,
+    red: 0xff453a,
+};
+
 const TOKYO_NIGHT: Palette = Palette {
     bg: 0x1a1b26,
     surface: 0x202333,
@@ -114,12 +133,13 @@ pub fn apply_theme(
 
     Theme::change(mode, window, cx);
 
-    let palette = match preset {
-        ThemePreset::System => return,
-        ThemePreset::TokyoNight => &TOKYO_NIGHT,
-        ThemePreset::Dracula => &DRACULA,
-        ThemePreset::Nord => &NORD,
-        ThemePreset::Catppuccin => &CATPPUCCIN,
+    let palette = match (preset, dark_mode) {
+        (ThemePreset::System, false) => return,
+        (ThemePreset::System, true) => &MACOS_DARK,
+        (ThemePreset::TokyoNight, _) => &TOKYO_NIGHT,
+        (ThemePreset::Dracula, _) => &DRACULA,
+        (ThemePreset::Nord, _) => &NORD,
+        (ThemePreset::Catppuccin, _) => &CATPPUCCIN,
     };
 
     Theme::update(cx, |theme| {
