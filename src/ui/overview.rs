@@ -424,9 +424,9 @@ pub fn render_overview(
                         .flex_1()
                         .min_w_0()
                         .child(card_header(
-                            LucideIcon::Network,
+                            LucideIcon::HardDrive,
                             theme.cyan,
-                            s.network_and_storage,
+                            s.tab_storage_net,
                             Some(
                                 format!(
                                     "R {}  W {}",

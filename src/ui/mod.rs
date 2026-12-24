@@ -22,8 +22,8 @@ use gpui_kit::component::sidebar::{
 };
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar, VirtualListScrollHandle,
-    h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName as ComponentIcon, Placement, Sizable as _, StyledExt as _,
+    TitleBar, VirtualListScrollHandle, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -839,126 +839,180 @@ impl RtopApp {
                     })),
             );
 
-        let header = SidebarHeader::new().child(
-            v_flex()
+        let header: AnyElement = if self.sidebar_collapsed {
+            Button::new("sb-header-expand")
+                .ghost()
+                .small()
                 .w_full()
-                .min_w_0()
-                .gap_0p5()
-                .overflow_hidden()
+                .icon(Icon::new(ComponentIcon::PanelLeftOpen).small())
+                .tooltip_with_action(s.menu_toggle_sidebar, &ToggleSidebar, None)
+                .tooltip_placement(Placement::Right)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_sidebar(cx);
+                }))
+                .into_any_element()
+        } else {
+            SidebarHeader::new()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_or_focus_tab(MonitorTab::Overview, cx);
+                    }),
+                )
                 .child(
-                    div()
+                    v_flex()
                         .w_full()
                         .min_w_0()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(theme.sidebar_foreground)
-                        .truncate()
-                        .child(if snap.hostname.is_empty() {
-                            s.app_title.to_string()
-                        } else {
-                            snap.hostname.clone()
-                        }),
+                        .gap_0p5()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(theme.sidebar_foreground)
+                                .truncate()
+                                .child(if snap.hostname.is_empty() {
+                                    s.app_title.to_string()
+                                } else {
+                                    snap.hostname.clone()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(format!(
+                                    "{} · {} {}",
+                                    snap.os_version,
+                                    s.uptime,
+                                    format_duration(snap.uptime_secs)
+                                )),
+                        ),
                 )
-                .when(!self.sidebar_collapsed, |this| {
-                    this.child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(format!(
-                                "{} · {} {}",
-                                snap.os_version,
-                                s.uptime,
-                                format_duration(snap.uptime_secs)
-                            )),
-                    )
-                }),
-        );
+                .into_any_element()
+        };
 
         let cpu_pct = snap.cpu.total_usage_pct;
         let mem_pct = snap.memory.used_pct();
-        let footer = SidebarFooter::new().child(if self.sidebar_collapsed {
-            v_flex()
+        let footer: AnyElement = if self.sidebar_collapsed {
+            let status_color = usage_color(cpu_pct.max(mem_pct), cx);
+            let status_tip = format!(
+                "{} · CPU {} · {} {}",
+                s.sidebar_live_status,
+                format_pct(cpu_pct),
+                s.tab_memory,
+                format_pct(mem_pct),
+            );
+            Button::new("sb-footer-status")
+                .ghost()
+                .small()
                 .w_full()
-                .items_center()
-                .child(Icon::new(LucideIcon::Activity).small())
+                .icon(
+                    Icon::new(LucideIcon::Activity)
+                        .small()
+                        .text_color(status_color),
+                )
+                .tooltip(status_tip)
+                .tooltip_placement(Placement::Right)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_sidebar(cx);
+                }))
+                .into_any_element()
         } else {
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .overflow_hidden()
-                .gap_2()
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .font_medium()
-                        .text_color(theme.muted_foreground)
-                        .child(s.sidebar_live_status),
-                )
+            SidebarFooter::new()
                 .child(
                     v_flex()
                         .w_full()
                         .min_w_0()
-                        .gap_1()
+                        .overflow_hidden()
+                        .gap_2()
                         .child(
-                            h_flex()
+                            div()
                                 .w_full()
                                 .min_w_0()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
+                                .truncate()
                                 .text_xs()
-                                .child(div().min_w_0().truncate().child("CPU"))
+                                .font_medium()
+                                .text_color(theme.muted_foreground)
+                                .child(s.sidebar_live_status),
+                        )
+                        .child(
+                            v_flex()
+                                .id("sb-status-cpu")
+                                .w_full()
+                                .min_w_0()
+                                .gap_1()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_or_focus_tab(MonitorTab::Cpu, cx);
+                                }))
                                 .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .font_family(theme.mono_font_family.clone())
-                                        .child(format_pct(cpu_pct)),
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .text_xs()
+                                        .child(div().min_w_0().truncate().child("CPU"))
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .font_family(theme.mono_font_family.clone())
+                                                .child(format_pct(cpu_pct)),
+                                        ),
+                                )
+                                .child(
+                                    Progress::new("sb-cpu")
+                                        .value(cpu_pct)
+                                        .color(usage_color(cpu_pct, cx))
+                                        .xsmall(),
                                 ),
                         )
                         .child(
-                            Progress::new("sb-cpu")
-                                .value(cpu_pct)
-                                .color(usage_color(cpu_pct, cx))
-                                .xsmall(),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            h_flex()
+                            v_flex()
+                                .id("sb-status-mem")
                                 .w_full()
                                 .min_w_0()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .text_xs()
-                                .child(div().min_w_0().truncate().child(s.tab_memory))
+                                .gap_1()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_or_focus_tab(MonitorTab::Memory, cx);
+                                }))
                                 .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .font_family(theme.mono_font_family.clone())
-                                        .child(format_pct(mem_pct)),
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .text_xs()
+                                        .child(div().min_w_0().truncate().child(s.tab_memory))
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .font_family(theme.mono_font_family.clone())
+                                                .child(format_pct(mem_pct)),
+                                        ),
+                                )
+                                .child(
+                                    Progress::new("sb-mem")
+                                        .value(mem_pct)
+                                        .color(usage_color(mem_pct, cx))
+                                        .xsmall(),
                                 ),
-                        )
-                        .child(
-                            Progress::new("sb-mem")
-                                .value(mem_pct)
-                                .color(usage_color(mem_pct, cx))
-                                .xsmall(),
                         ),
                 )
-        });
+                .into_any_element()
+        };
 
         Sidebar::new("rtop-sidebar")
             .w(px(230.))
