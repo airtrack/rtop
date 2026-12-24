@@ -15,6 +15,7 @@ A native macOS system monitor and task manager built with Rust and [`gpui-kit`](
 
 ## Keyboard Shortcuts
 
+- `Cmd+N`: Open / focus main window (clicking the Dock icon also reopens the window after closing)
 - `Cmd+1` .. `Cmd+6`: Open / focus tabs (`Overview`, `CPU`, `Memory`, `GPU & Power`, `Processes`, `Storage & Net`)
 - `Cmd+W`: Close active tab
 - `Cmd+B`: Toggle sidebar

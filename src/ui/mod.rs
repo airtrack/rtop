@@ -42,6 +42,7 @@ use crate::ui::processes::PROCESS_ROW_HEIGHT;
 actions!(
     rtop,
     [
+        ShowMainWindow,
         ToggleSidebar,
         ToggleLocale,
         CycleTheme,
@@ -62,6 +63,7 @@ actions!(
 /// Registers application-wide keyboard shortcuts.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("cmd-n", ShowMainWindow, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-l", ToggleLocale, None),
         KeyBinding::new("cmd-t", CycleTheme, None),
@@ -76,6 +78,34 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-6", SelectTab6, None),
         KeyBinding::new("cmd-q", QuitApp, None),
     ]);
+}
+
+/// Focuses the existing main window if one is open, or creates a new one from saved preferences.
+pub fn show_or_open_main_window(collector: &CollectorHandle, cx: &mut App) {
+    if let Some(handle) = cx.windows().into_iter().next() {
+        let _ = handle.update(cx, |_, window, _| {
+            window.activate_window();
+        });
+        cx.activate(true);
+        return;
+    }
+
+    collector.set_throttled(false);
+    let settings = AppSettings::load();
+    let bounds = Bounds::centered(None, size(px(1260.), px(820.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(900.), px(620.))),
+        ..TitleBar::window_options()
+    };
+
+    let handle = collector.clone();
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| RtopApp::new(handle, settings, window, cx))
+    })
+    .detach_and_log_err(cx);
+
+    cx.activate(true);
 }
 
 /// Installs native macOS top-level menus localized for `locale`.
@@ -106,6 +136,7 @@ pub fn sync_app_menus(locale: Locale, cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action(s.menu_close_tab, CloseActiveTab),
         ]),
+        Menu::new(s.menu_window).items([MenuItem::action(s.menu_show_window, ShowMainWindow)]),
     ]);
 }
 
@@ -199,7 +230,7 @@ impl RtopApp {
         themes::apply_theme(settings.theme_preset, dark_mode, Some(window), cx);
 
         collector.set_interval(Duration::from_millis(settings.interval_ms));
-        collector.set_throttled(settings.background_throttle && !window.is_window_active());
+        collector.set_throttled(false);
 
         let placeholder = locale.strings().processes_search_placeholder;
         let search_input = cx.new(|cx| {
@@ -994,9 +1025,6 @@ impl Render for RtopApp {
             .on_action(cx.listener(|this, _: &SelectTab6, _, cx| {
                 this.open_or_focus_tab(MonitorTab::StorageNet, cx);
             }))
-            .on_action(|_: &QuitApp, _, cx| {
-                cx.quit();
-            })
             .child(self.render_title_bar(cx))
             .child(
                 h_flex()

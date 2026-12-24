@@ -2,47 +2,56 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::TitleBar;
-use gpui_kit::*;
-
 use rtop::collector::{CollectorConfig, CollectorHandle};
 use rtop::config::AppSettings;
-use rtop::ui::{RtopApp, bind_keys};
+use rtop::i18n::Locale;
+use rtop::ui::{QuitApp, ShowMainWindow, bind_keys, show_or_open_main_window, sync_app_menus};
 
 fn main() {
     let settings = AppSettings::load();
+    let initial_locale = settings.locale.unwrap_or_else(Locale::detect);
     let collector = CollectorHandle::spawn(CollectorConfig {
         interval: Duration::from_millis(settings.interval_ms),
         ..CollectorConfig::default()
     });
+
     let collector_for_quit = collector.clone();
+    let collector_for_reopen = collector.clone();
+    let collector_for_show = collector.clone();
+    let collector_for_close = collector.clone();
 
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            bind_keys(cx);
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
 
-            cx.on_app_quit(move |_| {
-                collector_for_quit.shutdown();
-                async {}
-            })
-            .detach();
+    // Reopen the main window when clicking the macOS Dock icon or re-launching with no visible windows.
+    app.on_reopen(move |cx| {
+        show_or_open_main_window(&collector_for_reopen, cx);
+    });
 
-            let bounds = Bounds::centered(None, size(px(1260.), px(820.)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(900.), px(620.))),
-                ..TitleBar::window_options()
-            };
+    app.run(move |cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+        sync_app_menus(initial_locale, cx);
 
-            let handle = collector.clone();
-            let initial_settings = settings.clone();
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| RtopApp::new(handle, initial_settings, window, cx))
-            })
-            .detach_and_log_err(cx);
-
-            cx.activate(true);
+        // Global app-level actions keep Cmd+Q and Cmd+N working even when all windows are closed.
+        cx.on_action(|_: &QuitApp, cx| cx.quit());
+        cx.on_action(move |_: &ShowMainWindow, cx| {
+            show_or_open_main_window(&collector_for_show, cx);
         });
+
+        // Keep the process alive in the Dock when closed, but drop sampling to low-power mode.
+        cx.on_window_closed(move |cx, _| {
+            if cx.windows().is_empty() {
+                collector_for_close.set_throttled(true);
+            }
+        })
+        .detach();
+
+        cx.on_app_quit(move |_| {
+            collector_for_quit.shutdown();
+            async {}
+        })
+        .detach();
+
+        show_or_open_main_window(&collector, cx);
+    });
 }
