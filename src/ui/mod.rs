@@ -80,9 +80,34 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// App-global current UI locale so windowless subsystems (e.g. Menu Bar) stay in sync.
+#[derive(Debug, Clone, Copy)]
+pub struct CurrentLocale(pub Locale);
+
+impl Global for CurrentLocale {}
+
+/// Tracks the live main window's root view so Menu Bar tab shortcuts can focus it directly.
+#[derive(Default)]
+struct MainViewHandle(Option<WeakEntity<RtopApp>>);
+
+impl Global for MainViewHandle {}
+
 /// Focuses the existing main window if one is open, or creates a new one from saved preferences.
-pub fn show_or_open_main_window(collector: &CollectorHandle, cx: &mut App) {
+pub fn show_or_open_main_window(
+    collector: &CollectorHandle,
+    target_tab: Option<MonitorTab>,
+    cx: &mut App,
+) {
+    crate::tray::set_dock_icon_visible(true);
+    collector.set_window_hidden(false);
+    collector.set_throttled(false);
+
     if let Some(handle) = cx.windows().into_iter().next() {
+        if let Some(tab) = target_tab
+            && let Some(weak) = cx.try_global::<MainViewHandle>().and_then(|g| g.0.clone())
+        {
+            let _ = weak.update(cx, |this, cx| this.open_or_focus_tab(tab, cx));
+        }
         let _ = handle.update(cx, |_, window, _| {
             window.activate_window();
         });
@@ -90,7 +115,6 @@ pub fn show_or_open_main_window(collector: &CollectorHandle, cx: &mut App) {
         return;
     }
 
-    collector.set_throttled(false);
     let settings = AppSettings::load();
     let bounds = Bounds::centered(None, size(px(1260.), px(820.)), cx);
     let options = WindowOptions {
@@ -100,10 +124,20 @@ pub fn show_or_open_main_window(collector: &CollectorHandle, cx: &mut App) {
     };
 
     let handle = collector.clone();
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| RtopApp::new(handle, settings, window, cx))
+    let task = gpui_kit::open_window(options, cx, move |window, cx| {
+        let view = cx.new(|cx| RtopApp::new(handle, settings, target_tab, window, cx));
+        cx.set_global(MainViewHandle(Some(view.downgrade())));
+        view
+    });
+    cx.spawn(async move |cx| {
+        if let Ok((win, _)) = task.await {
+            cx.update(|cx| {
+                let _ = win.update(cx, |_, window, _| window.activate_window());
+                cx.activate(true);
+            });
+        }
     })
-    .detach_and_log_err(cx);
+    .detach();
 
     cx.activate(true);
 }
@@ -215,10 +249,12 @@ impl RtopApp {
     pub fn new(
         collector: CollectorHandle,
         settings: AppSettings,
+        initial_tab: Option<MonitorTab>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let locale = settings.locale.unwrap_or_else(Locale::detect);
+        cx.set_global(CurrentLocale(locale));
         sync_component_locale(locale);
         sync_app_menus(locale, cx);
 
@@ -313,7 +349,7 @@ impl RtopApp {
             locale,
             sidebar_collapsed,
             open_tabs: MonitorTab::ALL.to_vec(),
-            active_tab: Some(MonitorTab::Overview),
+            active_tab: Some(initial_tab.unwrap_or(MonitorTab::Overview)),
             search_input,
             search_query: String::new(),
             tree_mode: false,
@@ -429,6 +465,7 @@ impl RtopApp {
         self.locale = self.locale.toggle();
         self.settings.locale = Some(self.locale);
         self.settings.save();
+        cx.set_global(CurrentLocale(self.locale));
         sync_component_locale(self.locale);
         sync_app_menus(self.locale, cx);
         let placeholder = self.locale.strings().processes_search_placeholder;

@@ -38,12 +38,15 @@ impl Default for CollectorConfig {
 
 /// Low-power polling interval used while the window is unfocused and throttling is enabled.
 const BACKGROUND_THROTTLE_MS: u64 = 4000;
+/// Lightweight polling interval used when all windows are closed and only the Menu Bar is active.
+const MENU_BAR_ONLY_MS: u64 = 2000;
 
 struct SharedState {
     snapshot: RwLock<Arc<SystemSnapshot>>,
     generation: AtomicU64,
     paused: AtomicBool,
     throttled: AtomicBool,
+    window_hidden: AtomicBool,
     interval_ms: AtomicU64,
     stop: AtomicBool,
 }
@@ -63,6 +66,7 @@ impl CollectorHandle {
             generation: AtomicU64::new(0),
             paused: AtomicBool::new(false),
             throttled: AtomicBool::new(false),
+            window_hidden: AtomicBool::new(false),
             interval_ms: AtomicU64::new(interval_ms),
             stop: AtomicBool::new(false),
         });
@@ -102,6 +106,11 @@ impl CollectorHandle {
 
     pub fn set_throttled(&self, throttled: bool) {
         self.shared.throttled.store(throttled, Ordering::Relaxed);
+    }
+
+    /// Marks whether all UI windows are closed so the collector skips expensive process scans.
+    pub fn set_window_hidden(&self, hidden: bool) {
+        self.shared.window_hidden.store(hidden, Ordering::Relaxed);
     }
 
     pub fn interval(&self) -> Duration {
@@ -182,24 +191,28 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
         let dt_secs = now.duration_since(last_tick).as_secs_f64().max(0.1);
         last_tick = now;
 
+        let hidden = shared.window_hidden.load(Ordering::Relaxed);
+
         sys.refresh_cpu_specifics(cpu_refresh);
         sys.refresh_memory_specifics(mem_refresh);
-        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh);
 
-        if let Some(ref mut nets) = networks {
-            nets.refresh(true);
+        if !hidden {
+            sys.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh);
+            if let Some(ref mut nets) = networks {
+                nets.refresh(true);
+            }
+            // Disk volume enumeration is slower and changes infrequently; refresh every 5 ticks.
+            if tick.is_multiple_of(5)
+                && let Some(ref mut d) = disks
+            {
+                d.refresh(true);
+            }
         }
         if let Some(ref mut g) = gpus {
             g.refresh(false);
         }
         if let Some(ref mut comps) = components {
             comps.refresh(false);
-        }
-        // Disk volume enumeration is slower and changes infrequently; refresh every 5 ticks.
-        if tick.is_multiple_of(5)
-            && let Some(ref mut d) = disks
-        {
-            d.refresh(true);
         }
 
         let cpu = collect_cpu(
@@ -221,13 +234,24 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
             &sysinfo_temps,
         );
 
-        let disk_volumes = disks.as_ref().map(collect_disks).unwrap_or_default();
-        let (net_ifaces, total_net_rx, total_net_tx) = networks
-            .as_ref()
-            .map(|n| collect_networks(n, dt_secs))
-            .unwrap_or_default();
-        let (processes, disk_read_bps, disk_write_bps) =
-            collect_processes(&sys, dt_secs, &mut prev_proc_io);
+        let disk_volumes = if hidden {
+            Vec::new()
+        } else {
+            disks.as_ref().map(collect_disks).unwrap_or_default()
+        };
+        let (net_ifaces, total_net_rx, total_net_tx) = if hidden {
+            (Vec::new(), 0.0, 0.0)
+        } else {
+            networks
+                .as_ref()
+                .map(|n| collect_networks(n, dt_secs))
+                .unwrap_or_default()
+        };
+        let (processes, disk_read_bps, disk_write_bps) = if hidden {
+            (Vec::new(), 0.0, 0.0)
+        } else {
+            collect_processes(&sys, dt_secs, &mut prev_proc_io)
+        };
 
         tick = tick.wrapping_add(1);
         history.push(HistoryPoint {
@@ -270,11 +294,18 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
         }
         shared.generation.fetch_add(1, Ordering::Release);
 
-        // Sleep in short slices so pause, interval, unthrottle, and shutdown changes apply quickly.
+        // Sleep in short slices so pause, interval, window-open, and shutdown changes apply quickly.
         let sleep_start = Instant::now();
         while !shared.stop.load(Ordering::Relaxed) {
+            let now_hidden = shared.window_hidden.load(Ordering::Relaxed);
+            // Immediately break out of a hidden sleep when the user reopens the window.
+            if hidden && !now_hidden {
+                break;
+            }
             let base_ms = shared.interval_ms.load(Ordering::Relaxed);
-            let target_ms = if shared.throttled.load(Ordering::Relaxed) {
+            let target_ms = if now_hidden {
+                base_ms.max(MENU_BAR_ONLY_MS)
+            } else if shared.throttled.load(Ordering::Relaxed) {
                 base_ms.max(BACKGROUND_THROTTLE_MS)
             } else {
                 base_ms

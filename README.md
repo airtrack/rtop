@@ -6,7 +6,8 @@ A native macOS system monitor and task manager built with Rust and [`gpui-kit`](
 
 - **macOS Dashboard Card & Split-Pane UI**: Collapsible sidebar, multi-tab workspace (`Overview`, `CPU`, `Memory`, `GPU & Power`, `Processes`, `Storage & Net`), native macOS top-level menu bar, and persisted preferences (`~/Library/Application Support/rtop/settings.conf`).
 - **Themes & Bilingual UI (EN / 中文)**: Auto-detects system language and appearance, supports one-click English/Chinese switching (`Cmd+L`), and includes curated presets (`Native`, `Tokyo Night`, `Dracula`, `Nord`, `Catppuccin` via `Cmd+T`).
-- **Low-Power Background Throttling**: Automatically scales sampling down to 4s (`Eco` mode) when the window loses focus and resumes immediately upon activation.
+- **Menu Bar Monitor & Auto-Hide Dock**: Renders a Retina `@2x` macOS Menu Bar status item with a 5-bar live CPU histogram, vertical Memory proportion gauge, percentages, and a bilingual quick-launch dropdown. Closing the window hides the Dock icon and switches to lightweight Menu Bar sampling until reopened.
+- **Low-Power Background Throttling**: Automatically scales sampling down to 4s (`Eco` mode) when unfocused, and skips full process enumeration when all windows are closed.
 - **Native macOS & Apple Silicon Telemetry (No `sudo` Required)**:
   - **Memory**: Activity Monitor-compatible breakdown via Mach `host_statistics64` (Active, Wired, Compressed, Cached, Swap) plus kernel memory pressure level (`kern.memorystatus_vm_pressure_level`).
   - **Apple Silicon GPU, Power & Clocks**: Zero-`sudo` `IOReport` energy and residency channels (`Energy Model`, `CPU Stats`, `GPU Stats`), `IOKit` `pmgr` DVFS frequency tables (E-Cluster / P-Cluster / GPU clocks), and `IOAccelerator` GPU utilization & memory stats.
