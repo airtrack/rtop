@@ -295,21 +295,110 @@ pub struct ProcessFdSummary {
     pub endpoints: Vec<SocketEndpoint>,
 }
 
+/// Binary architecture kind matching macOS Activity Monitor ("Apple" vs Rosetta "Intel").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProcessKind {
+    #[default]
+    Apple,
+    Intel,
+}
+
+impl ProcessKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Apple => "Apple",
+            Self::Intel => "Intel",
+        }
+    }
+}
+
+/// Process visibility scope matching macOS Activity Monitor's View menu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProcessScope {
+    #[default]
+    All,
+    Mine,
+    Active,
+    System,
+}
+
+impl ProcessScope {
+    pub const ALL: [Self; 4] = [Self::All, Self::Mine, Self::Active, Self::System];
+}
+
+/// Activity Monitor-style column perspective for the Processes table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProcessColumnPreset {
+    #[default]
+    Overview,
+    Cpu,
+    Memory,
+    Energy,
+    Disk,
+}
+
+impl ProcessColumnPreset {
+    pub const ALL: [Self; 5] = [
+        Self::Overview,
+        Self::Cpu,
+        Self::Memory,
+        Self::Energy,
+        Self::Disk,
+    ];
+
+    /// Returns the natural default sort column when switching into this perspective.
+    pub fn default_sort(self) -> ProcessSortKey {
+        match self {
+            Self::Overview | Self::Cpu => ProcessSortKey::Cpu,
+            Self::Memory => ProcessSortKey::Memory,
+            Self::Energy => ProcessSortKey::EnergyImpact,
+            Self::Disk => ProcessSortKey::DiskIo,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProcessInfo {
     pub pid: u32,
     pub ppid: Option<u32>,
+    pub uid: Option<u32>,
+    pub user: String,
+    pub kind: ProcessKind,
+    pub nice: i8,
     pub name: String,
     pub cmd: String,
     pub state: ProcessState,
     pub cpu_pct: f32,
+    pub cpu_time_secs: f64,
+    pub cpu_user_secs: f64,
+    pub cpu_sys_secs: f64,
     pub memory_bytes: u64,
+    pub real_memory_bytes: u64,
+    pub peak_memory_bytes: u64,
+    pub wired_memory_bytes: u64,
     pub virtual_bytes: u64,
     pub disk_read_bytes: u64,
     pub disk_write_bytes: u64,
+    pub disk_logical_writes: u64,
     pub disk_read_bps: f64,
     pub disk_write_bps: f64,
+    pub idle_wakeups_total: u64,
+    pub idle_wakeups_per_sec: f64,
+    pub interrupt_wakeups_total: u64,
+    pub interrupt_wakeups_per_sec: f64,
+    pub billed_energy_nj: u64,
+    pub energy_mw: f64,
+    pub energy_impact: f32,
     pub threads: Option<u32>,
+    pub running_threads: Option<u32>,
+    pub priority: Option<i32>,
+    pub open_files: Option<u32>,
+    pub page_faults: Option<u64>,
+    pub pageins: Option<u64>,
+    pub context_switches: Option<u64>,
+    pub csw_per_sec: f64,
+    pub syscalls_mach: Option<u64>,
+    pub syscalls_unix: Option<u64>,
     pub run_time_secs: u64,
 }
 
@@ -319,6 +408,7 @@ pub struct SystemSnapshot {
     pub hostname: String,
     pub os_version: String,
     pub uptime_secs: u64,
+    pub current_uid: u32,
     pub cpu: CpuSnapshot,
     pub memory: MemorySnapshot,
     pub hardware: HardwareSnapshot,
@@ -337,8 +427,28 @@ pub struct SystemSnapshot {
 pub enum ProcessSortKey {
     Pid,
     Name,
+    User,
+    Kind,
+    State,
     Cpu,
+    CpuTime,
+    Threads,
+    IdleWakeups,
+    InterruptWakeups,
+    ContextSwitches,
     Memory,
+    RealMemory,
+    PeakMemory,
+    VirtualMemory,
+    PageFaults,
+    EnergyImpact,
+    EnergyPower,
+    BilledEnergy,
+    DiskReadRate,
+    DiskWriteRate,
+    DiskReadTotal,
+    DiskWriteTotal,
+    DiskLogicalWrites,
     DiskIo,
     RunTime,
 }
@@ -371,6 +481,8 @@ pub struct ProcessRow {
 pub fn build_process_rows(
     processes: &[ProcessInfo],
     query: &str,
+    scope: ProcessScope,
+    current_uid: u32,
     sort_key: ProcessSortKey,
     sort_order: SortOrder,
     tree_mode: bool,
@@ -378,11 +490,28 @@ pub fn build_process_rows(
     let needle = query.trim().to_ascii_lowercase();
 
     let matches = |p: &ProcessInfo| -> bool {
+        let scope_ok = match scope {
+            ProcessScope::All => true,
+            ProcessScope::Mine => p.uid == Some(current_uid),
+            ProcessScope::System => p.uid.is_some_and(|u| u != current_uid),
+            ProcessScope::Active => {
+                p.cpu_pct > 0.1
+                    || p.disk_read_bps > 0.0
+                    || p.disk_write_bps > 0.0
+                    || p.energy_mw > 0.5
+                    || p.state == ProcessState::Running
+            }
+        };
+        if !scope_ok {
+            return false;
+        }
         if needle.is_empty() {
             return true;
         }
         p.pid.to_string().contains(&needle)
             || p.name.to_ascii_lowercase().contains(&needle)
+            || p.user.to_ascii_lowercase().contains(&needle)
+            || p.kind.label().to_ascii_lowercase().contains(&needle)
             || p.cmd.to_ascii_lowercase().contains(&needle)
     };
 
@@ -393,12 +522,58 @@ pub fn build_process_rows(
                 .name
                 .to_ascii_lowercase()
                 .cmp(&b.name.to_ascii_lowercase()),
+            ProcessSortKey::User => a
+                .user
+                .to_ascii_lowercase()
+                .cmp(&b.user.to_ascii_lowercase()),
+            ProcessSortKey::Kind => a.kind.cmp(&b.kind),
+            ProcessSortKey::State => (a.state as u8).cmp(&(b.state as u8)),
             ProcessSortKey::Cpu => a.cpu_pct.total_cmp(&b.cpu_pct),
+            ProcessSortKey::CpuTime => a.cpu_time_secs.total_cmp(&b.cpu_time_secs),
+            ProcessSortKey::Threads => a.threads.unwrap_or(0).cmp(&b.threads.unwrap_or(0)),
+            ProcessSortKey::IdleWakeups => a
+                .idle_wakeups_per_sec
+                .total_cmp(&b.idle_wakeups_per_sec)
+                .then_with(|| a.idle_wakeups_total.cmp(&b.idle_wakeups_total)),
+            ProcessSortKey::InterruptWakeups => a
+                .interrupt_wakeups_per_sec
+                .total_cmp(&b.interrupt_wakeups_per_sec)
+                .then_with(|| a.interrupt_wakeups_total.cmp(&b.interrupt_wakeups_total)),
+            ProcessSortKey::ContextSwitches => {
+                a.csw_per_sec.total_cmp(&b.csw_per_sec).then_with(|| {
+                    a.context_switches
+                        .unwrap_or(0)
+                        .cmp(&b.context_switches.unwrap_or(0))
+                })
+            }
             ProcessSortKey::Memory => a.memory_bytes.cmp(&b.memory_bytes),
-            ProcessSortKey::DiskIo => a
-                .disk_read_bytes
-                .saturating_add(a.disk_write_bytes)
-                .cmp(&b.disk_read_bytes.saturating_add(b.disk_write_bytes)),
+            ProcessSortKey::RealMemory => a.real_memory_bytes.cmp(&b.real_memory_bytes),
+            ProcessSortKey::PeakMemory => a.peak_memory_bytes.cmp(&b.peak_memory_bytes),
+            ProcessSortKey::VirtualMemory => a.virtual_bytes.cmp(&b.virtual_bytes),
+            ProcessSortKey::PageFaults => {
+                a.page_faults.unwrap_or(0).cmp(&b.page_faults.unwrap_or(0))
+            }
+            ProcessSortKey::EnergyImpact => a
+                .energy_impact
+                .total_cmp(&b.energy_impact)
+                .then_with(|| a.billed_energy_nj.cmp(&b.billed_energy_nj)),
+            ProcessSortKey::EnergyPower => a
+                .energy_mw
+                .total_cmp(&b.energy_mw)
+                .then_with(|| a.billed_energy_nj.cmp(&b.billed_energy_nj)),
+            ProcessSortKey::BilledEnergy => a.billed_energy_nj.cmp(&b.billed_energy_nj),
+            ProcessSortKey::DiskReadRate => a.disk_read_bps.total_cmp(&b.disk_read_bps),
+            ProcessSortKey::DiskWriteRate => a.disk_write_bps.total_cmp(&b.disk_write_bps),
+            ProcessSortKey::DiskReadTotal => a.disk_read_bytes.cmp(&b.disk_read_bytes),
+            ProcessSortKey::DiskWriteTotal => a.disk_write_bytes.cmp(&b.disk_write_bytes),
+            ProcessSortKey::DiskLogicalWrites => a.disk_logical_writes.cmp(&b.disk_logical_writes),
+            ProcessSortKey::DiskIo => (a.disk_read_bps + a.disk_write_bps)
+                .total_cmp(&(b.disk_read_bps + b.disk_write_bps))
+                .then_with(|| {
+                    a.disk_read_bytes
+                        .saturating_add(a.disk_write_bytes)
+                        .cmp(&b.disk_read_bytes.saturating_add(b.disk_write_bytes))
+                }),
             ProcessSortKey::RunTime => a.run_time_secs.cmp(&b.run_time_secs),
         };
         let ordered = match sort_order {
@@ -501,17 +676,44 @@ mod tests {
         ProcessInfo {
             pid,
             ppid,
+            uid: Some(501),
+            user: "alice".to_string(),
+            kind: ProcessKind::Apple,
+            nice: 0,
             name: name.to_string(),
             cmd: format!("/usr/bin/{name}"),
             state: ProcessState::Running,
             cpu_pct: cpu,
+            cpu_time_secs: 12.5,
+            cpu_user_secs: 10.0,
+            cpu_sys_secs: 2.5,
             memory_bytes: mem,
+            real_memory_bytes: mem,
+            peak_memory_bytes: mem,
+            wired_memory_bytes: 0,
             virtual_bytes: mem * 2,
             disk_read_bytes: 0,
             disk_write_bytes: 0,
+            disk_logical_writes: 0,
             disk_read_bps: 0.0,
             disk_write_bps: 0.0,
+            idle_wakeups_total: 0,
+            idle_wakeups_per_sec: 0.0,
+            interrupt_wakeups_total: 0,
+            interrupt_wakeups_per_sec: 0.0,
+            billed_energy_nj: 0,
+            energy_mw: 0.0,
+            energy_impact: 0.0,
             threads: Some(1),
+            running_threads: Some(1),
+            priority: Some(31),
+            open_files: Some(8),
+            page_faults: Some(100),
+            pageins: Some(0),
+            context_switches: Some(50),
+            csw_per_sec: 0.0,
+            syscalls_mach: Some(10),
+            syscalls_unix: Some(20),
             run_time_secs: 10,
         }
     }
@@ -534,7 +736,15 @@ mod tests {
             sample_proc(20, Some(1), "beta", 25.0, 50),
             sample_proc(30, Some(1), "alpha-helper", 15.0, 300),
         ];
-        let rows = build_process_rows(&procs, "alpha", ProcessSortKey::Cpu, SortOrder::Desc, false);
+        let rows = build_process_rows(
+            &procs,
+            "alpha",
+            ProcessScope::All,
+            501,
+            ProcessSortKey::Cpu,
+            SortOrder::Desc,
+            false,
+        );
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].info.pid, 30);
         assert_eq!(rows[1].info.pid, 10);
@@ -547,11 +757,65 @@ mod tests {
             sample_proc(2, Some(1), "parent", 10.0, 200),
             sample_proc(3, Some(2), "child", 2.0, 50),
         ];
-        let rows = build_process_rows(&procs, "", ProcessSortKey::Pid, SortOrder::Asc, true);
+        let rows = build_process_rows(
+            &procs,
+            "",
+            ProcessScope::All,
+            501,
+            ProcessSortKey::Pid,
+            SortOrder::Asc,
+            true,
+        );
         assert_eq!(rows.len(), 3);
         assert_eq!((rows[0].info.pid, rows[0].depth), (1, 0));
         assert_eq!((rows[1].info.pid, rows[1].depth), (2, 1));
         assert_eq!((rows[2].info.pid, rows[2].depth), (3, 2));
         assert!(rows[2].tree_prefix.contains("└─"));
+    }
+
+    #[test]
+    fn scope_filters_mine_and_system() {
+        let mut root_proc = sample_proc(1, None, "launchd", 0.0, 100);
+        root_proc.uid = Some(0);
+        root_proc.user = "root".to_string();
+        root_proc.state = ProcessState::Sleeping;
+        let user_proc = sample_proc(100, Some(1), "rtop", 4.5, 200);
+        let procs = vec![root_proc, user_proc];
+
+        let mine = build_process_rows(
+            &procs,
+            "",
+            ProcessScope::Mine,
+            501,
+            ProcessSortKey::Pid,
+            SortOrder::Asc,
+            false,
+        );
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].info.pid, 100);
+
+        let sys = build_process_rows(
+            &procs,
+            "",
+            ProcessScope::System,
+            501,
+            ProcessSortKey::Pid,
+            SortOrder::Asc,
+            false,
+        );
+        assert_eq!(sys.len(), 1);
+        assert_eq!(sys[0].info.pid, 1);
+
+        let active = build_process_rows(
+            &procs,
+            "",
+            ProcessScope::Active,
+            501,
+            ProcessSortKey::Pid,
+            SortOrder::Asc,
+            false,
+        );
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].info.pid, 100);
     }
 }

@@ -63,6 +63,102 @@ pub fn format_pct(pct: f32) -> String {
     format!("{:.1}%", pct.clamp(0.0, 9999.9))
 }
 
+/// Formats cumulative CPU time matching macOS Activity Monitor (`M:SS.ss` or `H:MM:SS`).
+pub fn format_cpu_time(secs: f64) -> String {
+    let clamped = secs.max(0.0);
+    let total_centis = (clamped * 100.0).round() as u64;
+    let total_secs = total_centis / 100;
+    let centis = total_centis % 100;
+    let hours = total_secs / 3_600;
+    let mins = (total_secs % 3_600) / 60;
+    let rem_secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{rem_secs:02}")
+    } else {
+        format!("{mins}:{rem_secs:02}.{centis:02}")
+    }
+}
+
+/// Formats a per-second event rate (e.g. wakeups/s or context switches/s).
+pub fn format_rate_count(per_sec: f64) -> String {
+    let v = per_sec.max(0.0);
+    if v >= 1_000_000.0 {
+        format!("{:.1}M", v / 1_000_000.0)
+    } else if v >= 10_000.0 {
+        format!("{:.0}K", v / 1_000.0)
+    } else if v >= 1_000.0 {
+        format!("{:.1}K", v / 1_000.0)
+    } else if v >= 100.0 {
+        format!("{v:.0}")
+    } else if v >= 0.05 {
+        format!("{v:.1}")
+    } else {
+        "0.0".to_string()
+    }
+}
+
+/// Formats a large integer counter compactly (`420`, `12.4K`, `3.2M`).
+pub fn format_count(count: u64) -> String {
+    if count >= 1_000_000_000 {
+        format!("{:.1}G", count as f64 / 1_000_000_000.0)
+    } else if count >= 1_000_000 {
+        format!("{:.1}M", count as f64 / 1_000_000.0)
+    } else if count >= 10_000 {
+        format!("{:.0}K", count as f64 / 1_000.0)
+    } else if count >= 1_000 {
+        format!("{:.1}K", count as f64 / 1_000.0)
+    } else {
+        count.to_string()
+    }
+}
+
+/// Formats live per-process power in milliwatts or watts.
+pub fn format_energy_mw(mw: f64) -> String {
+    let v = mw.max(0.0);
+    if v >= 1_000.0 {
+        format!("{:.2} W", v / 1_000.0)
+    } else if v >= 100.0 {
+        format!("{v:.0} mW")
+    } else if v >= 0.05 {
+        format!("{v:.1} mW")
+    } else {
+        "0.0 mW".to_string()
+    }
+}
+
+/// Formats cumulative per-process energy from nanojoules into mJ, J, or kJ.
+pub fn format_energy_nj(nj: u64) -> String {
+    let joules = nj as f64 / 1_000_000_000.0;
+    if joules >= 1_000.0 {
+        format!("{:.1} kJ", joules / 1_000.0)
+    } else if joules >= 10.0 {
+        format!("{joules:.1} J")
+    } else if joules >= 1.0 {
+        format!("{joules:.2} J")
+    } else {
+        let mj = nj as f64 / 1_000_000.0;
+        if mj >= 10.0 {
+            format!("{mj:.0} mJ")
+        } else if mj >= 0.1 {
+            format!("{mj:.1} mJ")
+        } else {
+            "0 mJ".to_string()
+        }
+    }
+}
+
+/// Formats a macOS Activity Monitor-style energy impact score.
+pub fn format_energy_impact(impact: f32) -> String {
+    let v = impact.max(0.0);
+    if v >= 100.0 {
+        format!("{v:.0}")
+    } else if v >= 0.05 {
+        format!("{v:.1}")
+    } else {
+        "0.0".to_string()
+    }
+}
+
 /// Formats power consumption in Watts.
 pub fn format_watts(watts: f32) -> String {
     let w = watts.max(0.0);
@@ -124,5 +220,21 @@ mod tests {
         assert_eq!(format_temp(52.34), "52.3°C");
         assert_eq!(format_freq_mhz(720), "720 MHz");
         assert_eq!(format_freq_mhz(3500), "3.50 GHz");
+    }
+
+    #[test]
+    fn activity_monitor_formatters() {
+        assert_eq!(format_cpu_time(0.0), "0:00.00");
+        assert_eq!(format_cpu_time(125.43), "2:05.43");
+        assert_eq!(format_cpu_time(3665.2), "1:01:05");
+        assert_eq!(format_rate_count(0.0), "0.0");
+        assert_eq!(format_rate_count(18.4), "18.4");
+        assert_eq!(format_rate_count(2_450.0), "2.5K");
+        assert_eq!(format_energy_mw(8.76), "8.8 mW");
+        assert_eq!(format_energy_mw(1_420.0), "1.42 W");
+        assert_eq!(format_energy_nj(1_660_000_000), "1.66 J");
+        assert_eq!(format_energy_nj(45_000_000), "45 mJ");
+        assert_eq!(format_count(420), "420");
+        assert_eq!(format_count(12_500), "12K");
     }
 }

@@ -17,7 +17,7 @@ use sysinfo::{
 
 use crate::model::{
     CpuCoreInfo, CpuSnapshot, DiskVolumeInfo, HistoryPoint, MemorySnapshot, NetInterfaceInfo,
-    ProcessInfo, ProcessState, RingBuffer, SensorKind, SystemSnapshot, ThermalSensor,
+    ProcessInfo, ProcessKind, ProcessState, RingBuffer, SensorKind, SystemSnapshot, ThermalSensor,
 };
 
 /// Collector runtime configuration.
@@ -146,6 +146,7 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
         .with_cpu()
         .with_memory()
         .with_disk_usage()
+        .with_user(UpdateKind::OnlyIfNotSet)
         .with_cmd(UpdateKind::OnlyIfNotSet);
     let cpu_refresh = CpuRefreshKind::nothing().with_usage().with_frequency();
     let mem_refresh = MemoryRefreshKind::everything();
@@ -171,12 +172,14 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
     let (perf_cores, eff_cores) = macos::read_core_topology();
     let brand_override = macos::read_cpu_brand();
     let physical_cores = System::physical_core_count().unwrap_or_else(|_| sys.cpus().len());
+    let current_uid = macos::current_uid();
 
     // Brief warm-up wait so the very first published snapshot contains real CPU & IOReport deltas.
     thread::sleep(Duration::from_millis(220));
 
     let mut history = RingBuffer::new(history_len);
-    let mut prev_proc_io: HashMap<u32, (u64, u64)> = HashMap::new();
+    let mut prev_proc_counters: HashMap<u32, PrevProcCounters> = HashMap::new();
+    let mut uid_cache: HashMap<u32, String> = HashMap::new();
     let mut last_tick = Instant::now();
     let mut tick: u64 = 0;
 
@@ -250,7 +253,7 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
         let (processes, disk_read_bps, disk_write_bps) = if hidden {
             (Vec::new(), 0.0, 0.0)
         } else {
-            collect_processes(&sys, dt_secs, &mut prev_proc_io)
+            collect_processes(&sys, dt_secs, &mut prev_proc_counters, &mut uid_cache)
         };
 
         tick = tick.wrapping_add(1);
@@ -276,6 +279,7 @@ fn run_loop(shared: Arc<SharedState>, history_len: usize) {
             hostname: hostname.clone(),
             os_version: os_version.clone(),
             uptime_secs: System::uptime().unwrap_or(0),
+            current_uid,
             cpu,
             memory,
             hardware,
@@ -536,14 +540,26 @@ fn collect_networks(networks: &Networks, dt_secs: f64) -> (Vec<NetInterfaceInfo>
     (list, total_rx, total_tx)
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PrevProcCounters {
+    disk_read: u64,
+    disk_write: u64,
+    idle_wakeups: u64,
+    interrupt_wakeups: u64,
+    billed_energy_nj: u64,
+    context_switches: u64,
+}
+
 fn collect_processes(
     sys: &System,
     dt_secs: f64,
-    prev_proc_io: &mut HashMap<u32, (u64, u64)>,
+    prev_counters: &mut HashMap<u32, PrevProcCounters>,
+    uid_cache: &mut HashMap<u32, String>,
 ) -> (Vec<ProcessInfo>, f64, f64) {
+    let kinfo_table = macos::read_all_kinfo_procs();
     let mut read_delta_total: u64 = 0;
     let mut write_delta_total: u64 = 0;
-    let mut next_io = HashMap::with_capacity(sys.processes().len());
+    let mut next_counters = HashMap::with_capacity(sys.processes().len());
     let mut out = Vec::with_capacity(sys.processes().len());
 
     for (pid, proc) in sys.processes() {
@@ -552,29 +568,118 @@ fn collect_processes(
 
         // Prefer macOS `ri_phys_footprint` to match Activity Monitor; fall back to RSS.
         let rusage = macos::read_process_rusage(pid_u32);
+        let task = macos::read_process_task_all(pid_u32);
+        let kinfo = kinfo_table.get(&pid_u32).copied();
+
+        let uid = kinfo
+            .map(|k| k.uid)
+            .or_else(|| task.map(|t| t.uid))
+            .or_else(|| proc.effective_user_id().or(proc.user_id()).map(|u| **u));
+        let user = match uid {
+            Some(id) => uid_cache
+                .entry(id)
+                .or_insert_with(|| macos::resolve_uid_name(id))
+                .clone(),
+            None => String::new(),
+        };
+        let kind = kinfo
+            .map(|k| k.kind)
+            .unwrap_or(if cfg!(target_arch = "aarch64") {
+                ProcessKind::Apple
+            } else {
+                ProcessKind::Intel
+            });
+        let nice = kinfo
+            .map(|k| k.nice)
+            .or_else(|| task.map(|t| t.nice))
+            .unwrap_or(0);
+
+        let real_memory_bytes = rusage
+            .map(|r| r.resident_size)
+            .filter(|&v| v > 0)
+            .unwrap_or_else(|| proc.memory());
         let memory_bytes = rusage
             .map(|r| r.phys_footprint)
             .filter(|&v| v > 0)
-            .unwrap_or_else(|| proc.memory());
+            .unwrap_or(real_memory_bytes);
+        let peak_memory_bytes = rusage
+            .map(|r| r.peak_footprint)
+            .filter(|&v| v > 0)
+            .unwrap_or(memory_bytes);
+        let wired_memory_bytes = rusage.map(|r| r.wired_size).unwrap_or(0);
+
         let disk_read_bytes = rusage
             .map(|r| r.disk_read_bytes)
             .unwrap_or(disk.total_read_bytes);
         let disk_write_bytes = rusage
             .map(|r| r.disk_write_bytes)
             .unwrap_or(disk.total_written_bytes);
+        let disk_logical_writes = rusage.map(|r| r.logical_writes).unwrap_or(disk_write_bytes);
 
-        let (proc_read_delta, proc_write_delta) = match prev_proc_io.get(&pid_u32) {
-            Some(&(prev_r, prev_w)) => (
-                disk_read_bytes.saturating_sub(prev_r),
-                disk_write_bytes.saturating_sub(prev_w),
+        let idle_wakeups_total = rusage.map(|r| r.idle_wakeups).unwrap_or(0);
+        let interrupt_wakeups_total = rusage.map(|r| r.interrupt_wakeups).unwrap_or(0);
+        let billed_energy_nj = rusage.map(|r| r.billed_energy_nj).unwrap_or(0);
+        let context_switches = task.map(|t| t.context_switches);
+        let csw_total = context_switches.unwrap_or(0);
+
+        let (
+            proc_read_delta,
+            proc_write_delta,
+            idle_wkup_delta,
+            int_wkup_delta,
+            energy_delta_nj,
+            csw_delta,
+        ) = match prev_counters.get(&pid_u32) {
+            Some(prev) => (
+                disk_read_bytes.saturating_sub(prev.disk_read),
+                disk_write_bytes.saturating_sub(prev.disk_write),
+                idle_wakeups_total.saturating_sub(prev.idle_wakeups),
+                interrupt_wakeups_total.saturating_sub(prev.interrupt_wakeups),
+                billed_energy_nj.saturating_sub(prev.billed_energy_nj),
+                csw_total.saturating_sub(prev.context_switches),
             ),
-            None => (disk.read_bytes, disk.written_bytes),
+            None => (disk.read_bytes, disk.written_bytes, 0, 0, 0, 0),
         };
-        next_io.insert(pid_u32, (disk_read_bytes, disk_write_bytes));
+        next_counters.insert(
+            pid_u32,
+            PrevProcCounters {
+                disk_read: disk_read_bytes,
+                disk_write: disk_write_bytes,
+                idle_wakeups: idle_wakeups_total,
+                interrupt_wakeups: interrupt_wakeups_total,
+                billed_energy_nj,
+                context_switches: csw_total,
+            },
+        );
         read_delta_total = read_delta_total.saturating_add(proc_read_delta);
         write_delta_total = write_delta_total.saturating_add(proc_write_delta);
 
-        let threads = macos::read_process_thread_count(pid_u32);
+        let (cpu_user_secs, cpu_sys_secs, cpu_time_secs) = if let Some(r) = rusage {
+            (
+                r.user_time_secs,
+                r.system_time_secs,
+                r.user_time_secs + r.system_time_secs,
+            )
+        } else if let Some(t) = task {
+            (
+                t.user_time_secs,
+                t.system_time_secs,
+                t.user_time_secs + t.system_time_secs,
+            )
+        } else {
+            let total = proc.accumulated_cpu_time() as f64 / 1000.0;
+            (total, 0.0, total)
+        };
+
+        let cpu_pct = proc.cpu_usage();
+        let idle_wakeups_per_sec = idle_wkup_delta as f64 / dt_secs;
+        let interrupt_wakeups_per_sec = int_wkup_delta as f64 / dt_secs;
+        let csw_per_sec = csw_delta as f64 / dt_secs;
+        let energy_mw = (energy_delta_nj as f64 / dt_secs) / 1_000_000.0;
+
+        // Combine hardware billed energy (mW) with CPU & wakeup activity for an Activity Monitor-like score.
+        let cpu_wkup_score = f64::from(cpu_pct) * 0.65 + idle_wakeups_per_sec * 0.025;
+        let energy_impact = (energy_mw / 10.0).max(cpu_wkup_score) as f32;
 
         let name = proc.name().to_string_lossy().to_string();
         let cmd = if proc.cmd().is_empty() {
@@ -587,25 +692,56 @@ fn collect_processes(
                 .join(" ")
         };
 
+        let pageins = rusage
+            .map(|r| r.pageins)
+            .or_else(|| task.map(|t| t.pageins));
+
         out.push(ProcessInfo {
             pid: pid_u32,
             ppid: proc.parent().map(|p| p.as_u32()),
+            uid,
+            user,
+            kind,
+            nice,
             name,
             cmd,
             state: map_status(proc.status()),
-            cpu_pct: proc.cpu_usage(),
+            cpu_pct,
+            cpu_time_secs,
+            cpu_user_secs,
+            cpu_sys_secs,
             memory_bytes,
+            real_memory_bytes,
+            peak_memory_bytes,
+            wired_memory_bytes,
             virtual_bytes: proc.virtual_memory(),
             disk_read_bytes,
             disk_write_bytes,
+            disk_logical_writes,
             disk_read_bps: proc_read_delta as f64 / dt_secs,
             disk_write_bps: proc_write_delta as f64 / dt_secs,
-            threads,
+            idle_wakeups_total,
+            idle_wakeups_per_sec,
+            interrupt_wakeups_total,
+            interrupt_wakeups_per_sec,
+            billed_energy_nj,
+            energy_mw,
+            energy_impact,
+            threads: task.and_then(|t| t.threads),
+            running_threads: task.and_then(|t| t.running_threads),
+            priority: task.map(|t| t.priority),
+            open_files: task.map(|t| t.open_files),
+            page_faults: task.map(|t| t.faults),
+            pageins,
+            context_switches,
+            csw_per_sec,
+            syscalls_mach: task.map(|t| t.syscalls_mach),
+            syscalls_unix: task.map(|t| t.syscalls_unix),
             run_time_secs: proc.run_time(),
         });
     }
 
-    *prev_proc_io = next_io;
+    *prev_counters = next_counters;
     (
         out,
         read_delta_total as f64 / dt_secs,

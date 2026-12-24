@@ -33,8 +33,8 @@ use crate::config::{AppSettings, ThemePreset};
 use crate::format::{format_bytes, format_duration, format_pct, format_watts};
 use crate::i18n::{Locale, Strings};
 use crate::model::{
-    ProcessFdSummary, ProcessInfo, ProcessRow, ProcessSortKey, SortOrder, SystemSnapshot,
-    build_process_rows,
+    ProcessColumnPreset, ProcessFdSummary, ProcessInfo, ProcessRow, ProcessScope, ProcessSortKey,
+    SortOrder, SystemSnapshot, build_process_rows,
 };
 use crate::ui::cards::usage_color;
 use crate::ui::processes::PROCESS_ROW_HEIGHT;
@@ -231,6 +231,8 @@ pub struct RtopApp {
     pub(crate) search_input: Entity<InputState>,
     search_query: String,
     pub(crate) tree_mode: bool,
+    pub(crate) process_scope: ProcessScope,
+    pub(crate) process_preset: ProcessColumnPreset,
     pub(crate) sort_key: ProcessSortKey,
     pub(crate) sort_order: SortOrder,
     pub(crate) selected_pid: Option<u32>,
@@ -353,6 +355,8 @@ impl RtopApp {
             search_input,
             search_query: String::new(),
             tree_mode: false,
+            process_scope: ProcessScope::All,
+            process_preset: ProcessColumnPreset::Overview,
             sort_key: ProcessSortKey::Cpu,
             sort_order: SortOrder::Desc,
             selected_pid: None,
@@ -383,13 +387,39 @@ impl RtopApp {
         }
     }
 
+    pub(crate) fn set_process_scope(&mut self, scope: ProcessScope, cx: &mut Context<Self>) {
+        if self.process_scope != scope {
+            self.process_scope = scope;
+            self.rebuild_process_rows();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_process_preset(
+        &mut self,
+        preset: ProcessColumnPreset,
+        cx: &mut Context<Self>,
+    ) {
+        if self.process_preset != preset {
+            self.process_preset = preset;
+            self.sort_key = preset.default_sort();
+            self.sort_order = SortOrder::Desc;
+            self.rebuild_process_rows();
+            cx.notify();
+        }
+    }
+
     pub(crate) fn toggle_sort(&mut self, key: ProcessSortKey, cx: &mut Context<Self>) {
         if self.sort_key == key {
             self.sort_order = self.sort_order.toggle();
         } else {
             self.sort_key = key;
             self.sort_order = match key {
-                ProcessSortKey::Pid | ProcessSortKey::Name => SortOrder::Asc,
+                ProcessSortKey::Pid
+                | ProcessSortKey::Name
+                | ProcessSortKey::User
+                | ProcessSortKey::Kind
+                | ProcessSortKey::State => SortOrder::Asc,
                 _ => SortOrder::Desc,
             };
         }
@@ -530,6 +560,8 @@ impl RtopApp {
         self.process_rows = build_process_rows(
             &self.snapshot.processes,
             &self.search_query,
+            self.process_scope,
+            self.snapshot.current_uid,
             self.sort_key,
             self.sort_order,
             self.tree_mode,
