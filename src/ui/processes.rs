@@ -19,6 +19,14 @@ use crate::ui::cards::{card, card_header, key_value_row, usage_color};
 
 pub const PROCESS_ROW_HEIGHT: Pixels = px(30.);
 
+const COL_PID_W: Pixels = px(54.);
+const COL_NAME_MIN_W: Pixels = px(90.);
+const COL_STATE_W: Pixels = px(54.);
+const COL_CPU_W: Pixels = px(64.);
+const COL_MEM_W: Pixels = px(74.);
+const COL_IO_W: Pixels = px(76.);
+const COL_TIME_W: Pixels = px(58.);
+
 /// Renders the Processes split-pane tab (left virtualized table, right inspector).
 pub fn render_processes(app: &RtopApp, cx: &mut Context<RtopApp>) -> impl IntoElement {
     let s = app.locale.strings();
@@ -27,13 +35,17 @@ pub fn render_processes(app: &RtopApp, cx: &mut Context<RtopApp>) -> impl IntoEl
 
     let left_panel = v_flex()
         .size_full()
+        .min_w_0()
+        .overflow_hidden()
         .p_3()
         .gap_2p5()
         .child(render_toolbar(app, s, cx))
         .child(
             v_flex()
+                .w_full()
                 .flex_1()
                 .min_h_0()
+                .min_w_0()
                 .bg(group_box)
                 .border_1()
                 .border_color(border)
@@ -46,6 +58,8 @@ pub fn render_processes(app: &RtopApp, cx: &mut Context<RtopApp>) -> impl IntoEl
     let selected = app.selected_process();
     let right_panel = v_flex()
         .size_full()
+        .min_w_0()
+        .overflow_hidden()
         .p_3()
         .child(render_inspector(app, selected, s, cx));
 
@@ -53,8 +67,8 @@ pub fn render_processes(app: &RtopApp, cx: &mut Context<RtopApp>) -> impl IntoEl
         .child(resizable_panel().child(left_panel))
         .child(
             resizable_panel()
-                .size(px(340.))
-                .size_range(px(280.)..px(520.))
+                .size(px(310.))
+                .size_range(px(250.)..px(480.))
                 .child(right_panel),
         )
 }
@@ -71,11 +85,13 @@ fn render_toolbar(app: &RtopApp, s: &'static Strings, cx: &mut Context<RtopApp>)
 
     h_flex()
         .w_full()
+        .min_w_0()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap_3()
+        .gap_2()
         .child(
-            div().flex_1().max_w(px(360.)).child(
+            div().flex_1().min_w(px(160.)).max_w(px(340.)).child(
                 Input::new(&app.search_input)
                     .small()
                     .cleanable(true)
@@ -84,10 +100,12 @@ fn render_toolbar(app: &RtopApp, s: &'static Strings, cx: &mut Context<RtopApp>)
         )
         .child(
             h_flex()
+                .flex_shrink_0()
                 .items_center()
-                .gap_2()
+                .gap_1p5()
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .px_2()
                         .py_1()
                         .rounded_md()
@@ -152,17 +170,18 @@ fn render_table_header(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
         let mut cell = h_flex()
             .id(id)
             .items_center()
-            .px_2()
+            .overflow_hidden()
+            .px_1p5()
             .py_1p5()
             .text_xs()
             .font_semibold()
             .text_color(if active { fg } else { muted_fg })
-            .child(format!("{label}{arrow}"));
+            .child(div().min_w_0().truncate().child(format!("{label}{arrow}")));
 
         if let Some(w) = width {
             cell = cell.w(w).flex_shrink_0();
         } else {
-            cell = cell.flex_1().min_w(px(140.));
+            cell = cell.flex_1().min_w(COL_NAME_MIN_W);
         }
         if align_right {
             cell = cell.justify_end();
@@ -180,16 +199,18 @@ fn render_table_header(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
 
     h_flex()
         .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .items_center()
         .bg(table_head)
         .border_b_1()
         .border_color(border)
-        .px_2()
+        .px_1p5()
         .child(header_cell(
             "col-pid",
             s.col_pid,
             Some(ProcessSortKey::Pid),
-            Some(px(66.)),
+            Some(COL_PID_W),
             false,
             cx,
         ))
@@ -205,7 +226,7 @@ fn render_table_header(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
             "col-state",
             s.col_status,
             None,
-            Some(px(64.)),
+            Some(COL_STATE_W),
             false,
             cx,
         ))
@@ -213,7 +234,7 @@ fn render_table_header(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
             "col-cpu",
             s.col_cpu,
             Some(ProcessSortKey::Cpu),
-            Some(px(76.)),
+            Some(COL_CPU_W),
             true,
             cx,
         ))
@@ -221,7 +242,7 @@ fn render_table_header(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
             "col-mem",
             s.col_memory,
             Some(ProcessSortKey::Memory),
-            Some(px(88.)),
+            Some(COL_MEM_W),
             true,
             cx,
         ))
@@ -229,7 +250,7 @@ fn render_table_header(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
             "col-io",
             s.col_disk_io,
             Some(ProcessSortKey::DiskIo),
-            Some(px(92.)),
+            Some(COL_IO_W),
             true,
             cx,
         ))
@@ -237,7 +258,7 @@ fn render_table_header(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
             "col-time",
             s.col_runtime,
             Some(ProcessSortKey::RunTime),
-            Some(px(68.)),
+            Some(COL_TIME_W),
             true,
             cx,
         ))
@@ -252,6 +273,8 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
         .flex_1()
         .min_h_0()
         .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .child(
             v_virtual_list(
                 view,
@@ -295,9 +318,11 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
                             h_flex()
                                 .id(("proc-row", ix))
                                 .w_full()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .h(PROCESS_ROW_HEIGHT)
                                 .items_center()
-                                .px_2()
+                                .px_1p5()
                                 .bg(row_bg)
                                 .border_b_1()
                                 .border_color(theme.table_row_border.opacity(0.45))
@@ -314,9 +339,10 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
                                 }))
                                 .child(
                                     div()
-                                        .w(px(66.))
+                                        .w(COL_PID_W)
                                         .flex_shrink_0()
-                                        .px_2()
+                                        .px_1p5()
+                                        .truncate()
                                         .text_xs()
                                         .font_family(theme.mono_font_family.clone())
                                         .text_color(theme.muted_foreground)
@@ -325,8 +351,8 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
                                 .child(
                                     div()
                                         .flex_1()
-                                        .min_w(px(140.))
-                                        .px_2()
+                                        .min_w(COL_NAME_MIN_W)
+                                        .px_1p5()
                                         .text_xs()
                                         .font_medium()
                                         .text_color(theme.foreground)
@@ -335,18 +361,20 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
                                 )
                                 .child(
                                     div()
-                                        .w(px(64.))
+                                        .w(COL_STATE_W)
                                         .flex_shrink_0()
-                                        .px_2()
+                                        .px_1p5()
+                                        .truncate()
                                         .text_xs()
                                         .text_color(state_color)
                                         .child(proc.state.label(s)),
                                 )
                                 .child(
                                     div()
-                                        .w(px(76.))
+                                        .w(COL_CPU_W)
                                         .flex_shrink_0()
-                                        .px_2()
+                                        .px_1p5()
+                                        .truncate()
                                         .text_right()
                                         .text_xs()
                                         .font_semibold()
@@ -356,9 +384,10 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
                                 )
                                 .child(
                                     div()
-                                        .w(px(88.))
+                                        .w(COL_MEM_W)
                                         .flex_shrink_0()
-                                        .px_2()
+                                        .px_1p5()
+                                        .truncate()
                                         .text_right()
                                         .text_xs()
                                         .font_family(theme.mono_font_family.clone())
@@ -367,9 +396,10 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
                                 )
                                 .child(
                                     div()
-                                        .w(px(92.))
+                                        .w(COL_IO_W)
                                         .flex_shrink_0()
-                                        .px_2()
+                                        .px_1p5()
+                                        .truncate()
                                         .text_right()
                                         .text_xs()
                                         .font_family(theme.mono_font_family.clone())
@@ -378,9 +408,10 @@ fn render_virtual_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
                                 )
                                 .child(
                                     div()
-                                        .w(px(68.))
+                                        .w(COL_TIME_W)
                                         .flex_shrink_0()
-                                        .px_2()
+                                        .px_1p5()
+                                        .truncate()
                                         .text_right()
                                         .text_xs()
                                         .font_family(theme.mono_font_family.clone())
@@ -404,7 +435,7 @@ fn render_inspector(
     cx: &mut Context<RtopApp>,
 ) -> Div {
     let theme = cx.theme();
-    let base = card(cx).size_full().overflow_hidden();
+    let base = card(cx).size_full().min_w_0().overflow_hidden();
 
     let Some(proc) = selected else {
         return base
@@ -417,6 +448,9 @@ fn render_inspector(
             ))
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex_1()
                     .flex()
                     .items_center()
@@ -445,12 +479,17 @@ fn render_inspector(
     .child(
         v_flex()
             .id("inspector-scroll")
+            .w_full()
+            .min_w_0()
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar()
             .gap_3()
             .child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .p_3()
                     .gap_1()
                     .rounded_lg()
@@ -459,6 +498,8 @@ fn render_inspector(
                     .border_color(theme.border.opacity(0.6))
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .text_base()
                             .font_semibold()
                             .text_color(theme.foreground)
@@ -467,23 +508,31 @@ fn render_inspector(
                     )
                     .child(
                         h_flex()
-                            .gap_2()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x_2()
+                            .gap_y_1()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(usage_color(proc.cpu_pct, cx))
                                     .child(format!("CPU {}", format_pct(proc.cpu_pct))),
                             )
                             .child(div().text_color(theme.muted_foreground).child("·"))
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(theme.magenta)
                                     .child(format_bytes(proc.memory_bytes)),
                             )
                             .child(div().text_color(theme.muted_foreground).child("·"))
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_color(theme.muted_foreground)
                                     .child(proc.state.label(s)),
                             ),
@@ -491,6 +540,8 @@ fn render_inspector(
             )
             .child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap_0p5()
                     .child(key_value_row(s.col_pid, pid.to_string(), cx))
                     .child(key_value_row(s.inspector_ppid, ppid_text, cx))
@@ -540,10 +591,12 @@ fn render_inspector(
                     )),
             )
             .when_some(app.selected_fd_summary.as_ref(), |this, fd| {
-                let mut port_chips = h_flex().flex_wrap().gap_1p5();
+                let mut port_chips = h_flex().w_full().min_w_0().flex_wrap().gap_1p5();
                 if fd.endpoints.is_empty() {
                     port_chips = port_chips.child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(s.inspector_no_ports),
@@ -564,6 +617,9 @@ fn render_inspector(
                         };
                         port_chips = port_chips.child(
                             div()
+                                .max_w_full()
+                                .min_w_0()
+                                .truncate()
                                 .px_2()
                                 .py_0p5()
                                 .rounded_md()
@@ -579,9 +635,14 @@ fn render_inspector(
                 }
                 this.child(
                     v_flex()
+                        .w_full()
+                        .min_w_0()
                         .gap_1()
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .font_medium()
                                 .text_color(theme.muted_foreground)
@@ -593,9 +654,14 @@ fn render_inspector(
             .when_some(app.selected_exe_path.as_ref(), |this, path| {
                 this.child(
                     v_flex()
+                        .w_full()
+                        .min_w_0()
                         .gap_1()
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .font_medium()
                                 .text_color(theme.muted_foreground)
@@ -603,6 +669,10 @@ fn render_inspector(
                         )
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
+                                .line_clamp(4)
+                                .text_ellipsis()
                                 .p_2()
                                 .rounded_lg()
                                 .bg(theme.background.opacity(0.65))
@@ -617,9 +687,14 @@ fn render_inspector(
             })
             .child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap_1()
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .font_medium()
                             .text_color(theme.muted_foreground)
@@ -627,6 +702,10 @@ fn render_inspector(
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .line_clamp(8)
+                            .text_ellipsis()
                             .p_2p5()
                             .rounded_lg()
                             .bg(theme.background.opacity(0.65))
@@ -642,6 +721,9 @@ fn render_inspector(
                 let accent = if *ok { theme.green } else { theme.red };
                 this.child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
                         .px_2p5()
                         .py_2()
                         .rounded_lg()
@@ -656,6 +738,9 @@ fn render_inspector(
     )
     .child(
         v_flex()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .gap_2()
             .pt_2()
             .border_t_1()

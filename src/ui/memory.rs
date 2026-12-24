@@ -34,7 +34,7 @@ pub fn render_memory(
     top_procs.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
     top_procs.truncate(12);
 
-    let mut proc_rows = v_flex().gap_1();
+    let mut proc_rows = v_flex().w_full().min_w_0().gap_1();
     for (idx, proc) in top_procs.into_iter().enumerate() {
         let pid = proc.pid;
         let handler = on_select_process.clone();
@@ -42,8 +42,11 @@ pub fn render_memory(
             h_flex()
                 .id(("mem-top-proc", idx))
                 .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .px_2p5()
                 .py_1p5()
                 .rounded_md()
@@ -56,9 +59,13 @@ pub fn render_memory(
                         .gap_2()
                         .min_w_0()
                         .flex_1()
+                        .overflow_hidden()
                         .child(
                             div()
-                                .w(px(52.))
+                                .w(px(48.))
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
                                 .text_xs()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.muted_foreground)
@@ -66,6 +73,8 @@ pub fn render_memory(
                         )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_xs()
                                 .font_medium()
                                 .text_color(theme.foreground)
@@ -75,6 +84,9 @@ pub fn render_memory(
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_right()
                         .text_xs()
                         .font_semibold()
                         .font_family(theme.mono_font_family.clone())
@@ -87,12 +99,14 @@ pub fn render_memory(
     v_flex()
         .id("memory-scroll")
         .size_full()
+        .min_w_0()
         .overflow_y_scrollbar()
         .p_4()
         .gap_4()
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .flex_wrap()
                 .gap_3()
                 .child(kpi_card(
@@ -174,6 +188,7 @@ pub fn render_memory(
                 .child(
                     h_flex()
                         .w_full()
+                        .min_w_0()
                         .flex_wrap()
                         .gap_2()
                         .child(
@@ -184,7 +199,7 @@ pub fn render_memory(
                                 cx,
                             )
                             .flex_1()
-                            .min_w(px(150.)),
+                            .min_w(px(145.)),
                         )
                         .child(
                             legend_chip(
@@ -194,7 +209,7 @@ pub fn render_memory(
                                 cx,
                             )
                             .flex_1()
-                            .min_w(px(150.)),
+                            .min_w(px(145.)),
                         )
                         .child(
                             legend_chip(
@@ -204,7 +219,7 @@ pub fn render_memory(
                                 cx,
                             )
                             .flex_1()
-                            .min_w(px(150.)),
+                            .min_w(px(145.)),
                         )
                         .child(
                             legend_chip(
@@ -214,13 +229,14 @@ pub fn render_memory(
                                 cx,
                             )
                             .flex_1()
-                            .min_w(px(150.)),
+                            .min_w(px(145.)),
                         ),
                 ),
         )
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .gap_4()
                 .items_start()
                 .child(
@@ -247,7 +263,9 @@ pub fn render_memory(
                 )
                 .child(
                     card(cx)
-                        .w(px(360.))
+                        .w(px(330.))
+                        .max_w(relative(0.45))
+                        .min_w(px(220.))
                         .flex_shrink_0()
                         .child(card_header(
                             LucideIcon::List,

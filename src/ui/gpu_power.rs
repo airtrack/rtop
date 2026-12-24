@@ -126,6 +126,8 @@ pub fn render_gpu_power(
 
     // Cluster clocks section
     let clock_rows = v_flex()
+        .w_full()
+        .min_w_0()
         .gap_2()
         .child(cluster_clock_row(
             "clk-pcpu",
@@ -160,13 +162,18 @@ pub fn render_gpu_power(
 
     // Power domain chips
     let power_grid = v_flex()
+        .w_full()
+        .min_w_0()
         .gap_2()
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .gap_2()
                 .child(
                     legend_chip(theme.blue, s.power_cpu, opt_watts(power.cpu_watts, s), cx)
-                        .flex_1(),
+                        .flex_1()
+                        .min_w_0(),
                 )
                 .child(
                     legend_chip(
@@ -175,15 +182,19 @@ pub fn render_gpu_power(
                         opt_watts(power.gpu_watts, s),
                         cx,
                     )
-                    .flex_1(),
+                    .flex_1()
+                    .min_w_0(),
                 ),
         )
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .gap_2()
                 .child(
                     legend_chip(theme.cyan, s.power_ane, opt_watts(power.ane_watts, s), cx)
-                        .flex_1(),
+                        .flex_1()
+                        .min_w_0(),
                 )
                 .child(
                     legend_chip(
@@ -192,15 +203,19 @@ pub fn render_gpu_power(
                         opt_watts(power.dram_watts, s),
                         cx,
                     )
-                    .flex_1(),
+                    .flex_1()
+                    .min_w_0(),
                 ),
         )
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .gap_2()
                 .child(
                     legend_chip(theme.yellow, s.power_soc, opt_watts(power.soc_watts, s), cx)
-                        .flex_1(),
+                        .flex_1()
+                        .min_w_0(),
                 )
                 .child(
                     legend_chip(
@@ -209,15 +224,19 @@ pub fn render_gpu_power(
                         opt_watts(power.system_watts, s),
                         cx,
                     )
-                    .flex_1(),
+                    .flex_1()
+                    .min_w_0(),
                 ),
         );
 
     // Fans + battery + sensors card content
-    let mut cooling_section = v_flex().gap_2();
+    let mut cooling_section = v_flex().w_full().min_w_0().gap_2();
     if hw.fans.is_empty() {
         cooling_section = cooling_section.child(
             div()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .px_3()
                 .py_2()
                 .rounded_lg()
@@ -233,6 +252,9 @@ pub fn render_gpu_power(
             let pct = fan.speed_pct();
             cooling_section = cooling_section.child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .p_2p5()
                     .gap_1p5()
                     .rounded_lg()
@@ -241,11 +263,25 @@ pub fn render_gpu_power(
                     .border_color(theme.border.opacity(0.55))
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
                             .justify_between()
+                            .gap_2()
                             .text_xs()
-                            .child(format!("Fan #{}", fan.index))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("Fan #{}", fan.index)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w(relative(0.7))
+                                    .truncate()
+                                    .text_right()
                                     .font_semibold()
                                     .font_family(theme.mono_font_family.clone())
                                     .text_color(theme.cyan)
@@ -268,6 +304,9 @@ pub fn render_gpu_power(
     if let Some(batt) = &hw.battery {
         cooling_section = cooling_section.child(
             v_flex()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .p_2p5()
                 .gap_1()
                 .rounded_lg()
@@ -295,10 +334,12 @@ pub fn render_gpu_power(
         );
     }
 
-    let mut sensor_rows = v_flex().gap_1p5();
+    let mut sensor_rows = v_flex().w_full().min_w_0().gap_1p5();
     if hw.sensors.is_empty() {
         sensor_rows = sensor_rows.child(
             div()
+                .w_full()
+                .min_w_0()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(s.metric_unavailable),
@@ -309,13 +350,20 @@ pub fn render_gpu_power(
             let bar_pct = ((sensor.celsius - 20.0) / 85.0 * 100.0).clamp(0.0, 100.0);
             sensor_rows = sensor_rows.child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap_1()
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
                             .justify_between()
+                            .gap_2()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_xs()
                                     .text_color(theme.foreground)
                                     .truncate()
@@ -323,6 +371,8 @@ pub fn render_gpu_power(
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_xs()
                                     .font_semibold()
                                     .font_family(theme.mono_font_family.clone())
@@ -343,6 +393,7 @@ pub fn render_gpu_power(
     v_flex()
         .id("gpu-power-scroll")
         .size_full()
+        .min_w_0()
         .overflow_y_scrollbar()
         .p_4()
         .gap_4()
@@ -350,6 +401,7 @@ pub fn render_gpu_power(
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .flex_wrap()
                 .gap_3()
                 .child(kpi_card(
@@ -388,6 +440,7 @@ pub fn render_gpu_power(
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .gap_4()
                 .items_stretch()
                 .child(
@@ -413,6 +466,8 @@ pub fn render_gpu_power(
                         ))
                         .child(
                             h_flex()
+                                .w_full()
+                                .min_w_0()
                                 .flex_wrap()
                                 .gap_2()
                                 .child(
@@ -425,7 +480,7 @@ pub fn render_gpu_power(
                                         cx,
                                     )
                                     .flex_1()
-                                    .min_w(px(140.)),
+                                    .min_w(px(135.)),
                                 )
                                 .child(
                                     legend_chip(
@@ -437,7 +492,7 @@ pub fn render_gpu_power(
                                         cx,
                                     )
                                     .flex_1()
-                                    .min_w(px(140.)),
+                                    .min_w(px(135.)),
                                 )
                                 .child(
                                     legend_chip(
@@ -449,7 +504,7 @@ pub fn render_gpu_power(
                                         cx,
                                     )
                                     .flex_1()
-                                    .min_w(px(140.)),
+                                    .min_w(px(135.)),
                                 )
                                 .child(
                                     legend_chip(
@@ -461,7 +516,7 @@ pub fn render_gpu_power(
                                         cx,
                                     )
                                     .flex_1()
-                                    .min_w(px(140.)),
+                                    .min_w(px(135.)),
                                 ),
                         ),
                 )
@@ -492,6 +547,7 @@ pub fn render_gpu_power(
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .gap_4()
                 .items_start()
                 .child(
@@ -550,6 +606,9 @@ fn cluster_clock_row(
     };
 
     v_flex()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .p_3()
         .gap_1p5()
         .rounded_lg()
@@ -558,10 +617,16 @@ fn cluster_clock_row(
         .border_color(theme.border.opacity(0.55))
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_xs()
                         .font_semibold()
                         .text_color(theme.foreground)
@@ -569,17 +634,30 @@ fn cluster_clock_row(
                 )
                 .child(
                     h_flex()
+                        .flex_shrink_0()
+                        .max_w(relative(0.65))
+                        .overflow_hidden()
+                        .items_center()
                         .gap_2()
                         .text_xs()
                         .font_family(theme.mono_font_family.clone())
                         .when_some(active_pct, |this, pct| {
                             this.child(
                                 div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_color(theme.muted_foreground)
                                     .child(format_pct(pct)),
                             )
                         })
-                        .child(div().font_semibold().text_color(accent).child(freq_text)),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_semibold()
+                                .text_color(accent)
+                                .child(freq_text),
+                        ),
                 ),
         )
         .child(Progress::new(id).value(bar_pct).color(accent).xsmall())

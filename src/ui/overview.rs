@@ -78,7 +78,7 @@ pub fn render_overview(
     let compressed_pct = mem.compressed_bytes as f32 / total_mem_f * 100.0;
     let cached_pct = mem.cached_bytes as f32 / total_mem_f * 100.0;
 
-    let mut top_proc_rows = v_flex().gap_1();
+    let mut top_proc_rows = v_flex().w_full().min_w_0().gap_1();
     for (idx, proc) in top_procs.into_iter().enumerate() {
         let pid = proc.pid;
         let handler = on_select_process.clone();
@@ -86,8 +86,11 @@ pub fn render_overview(
             h_flex()
                 .id(("ov-proc", idx))
                 .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .px_2p5()
                 .py_1p5()
                 .rounded_md()
@@ -100,9 +103,13 @@ pub fn render_overview(
                         .gap_2()
                         .min_w_0()
                         .flex_1()
+                        .overflow_hidden()
                         .child(
                             div()
-                                .w(px(52.))
+                                .w(px(48.))
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
                                 .text_xs()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.muted_foreground)
@@ -110,6 +117,8 @@ pub fn render_overview(
                         )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_xs()
                                 .font_medium()
                                 .text_color(theme.foreground)
@@ -120,11 +129,13 @@ pub fn render_overview(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap_3()
+                        .gap_2()
                         .flex_shrink_0()
                         .child(
                             div()
-                                .w(px(54.))
+                                .w(px(52.))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
                                 .text_right()
                                 .text_xs()
                                 .font_semibold()
@@ -134,7 +145,9 @@ pub fn render_overview(
                         )
                         .child(
                             div()
-                                .w(px(72.))
+                                .w(px(68.))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
                                 .text_right()
                                 .text_xs()
                                 .font_family(theme.mono_font_family.clone())
@@ -184,7 +197,9 @@ pub fn render_overview(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .whitespace_nowrap()
+                                .max_w(relative(0.55))
+                                .truncate()
+                                .text_right()
                                 .text_xs()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.muted_foreground)
@@ -207,6 +222,7 @@ pub fn render_overview(
     v_flex()
         .id("overview-scroll")
         .size_full()
+        .min_w_0()
         .overflow_y_scrollbar()
         .p_4()
         .gap_4()
@@ -214,6 +230,7 @@ pub fn render_overview(
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .flex_wrap()
                 .gap_3()
                 .child(kpi_card(
@@ -266,6 +283,7 @@ pub fn render_overview(
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .gap_4()
                 .items_stretch()
                 .child(
@@ -326,9 +344,13 @@ pub fn render_overview(
                         ))
                         .child(
                             v_flex()
+                                .w_full()
+                                .min_w_0()
                                 .gap_2()
                                 .child(
                                     h_flex()
+                                        .w_full()
+                                        .min_w_0()
                                         .gap_2()
                                         .child(
                                             legend_chip(
@@ -337,7 +359,8 @@ pub fn render_overview(
                                                 format_bytes(mem.active_bytes),
                                                 cx,
                                             )
-                                            .flex_1(),
+                                            .flex_1()
+                                            .min_w_0(),
                                         )
                                         .child(
                                             legend_chip(
@@ -346,11 +369,14 @@ pub fn render_overview(
                                                 format_bytes(mem.wired_bytes),
                                                 cx,
                                             )
-                                            .flex_1(),
+                                            .flex_1()
+                                            .min_w_0(),
                                         ),
                                 )
                                 .child(
                                     h_flex()
+                                        .w_full()
+                                        .min_w_0()
                                         .gap_2()
                                         .child(
                                             legend_chip(
@@ -359,7 +385,8 @@ pub fn render_overview(
                                                 format_bytes(mem.compressed_bytes),
                                                 cx,
                                             )
-                                            .flex_1(),
+                                            .flex_1()
+                                            .min_w_0(),
                                         )
                                         .child(
                                             legend_chip(
@@ -368,7 +395,8 @@ pub fn render_overview(
                                                 format_bytes(mem.cached_bytes),
                                                 cx,
                                             )
-                                            .flex_1(),
+                                            .flex_1()
+                                            .min_w_0(),
                                         ),
                                 ),
                         )
@@ -388,6 +416,7 @@ pub fn render_overview(
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .gap_4()
                 .items_stretch()
                 .child(

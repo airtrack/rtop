@@ -47,7 +47,7 @@ pub fn render_cpu(
     top_procs.sort_by(|a, b| b.cpu_pct.total_cmp(&a.cpu_pct));
     top_procs.truncate(12);
 
-    let mut core_grid = h_flex().flex_wrap().gap_2();
+    let mut core_grid = h_flex().w_full().min_w_0().flex_wrap().gap_2();
     for core in &cpu.cores {
         core_grid = core_grid.child(core_bar_tile(
             ("cpu-core", core.index),
@@ -58,7 +58,7 @@ pub fn render_cpu(
         ));
     }
 
-    let mut proc_list = v_flex().gap_1();
+    let mut proc_list = v_flex().w_full().min_w_0().gap_1();
     for (idx, proc) in top_procs.into_iter().enumerate() {
         let pid = proc.pid;
         let handler = on_select_process.clone();
@@ -66,8 +66,11 @@ pub fn render_cpu(
             h_flex()
                 .id(("cpu-top-proc", idx))
                 .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .px_2p5()
                 .py_1p5()
                 .rounded_md()
@@ -80,9 +83,13 @@ pub fn render_cpu(
                         .gap_2()
                         .min_w_0()
                         .flex_1()
+                        .overflow_hidden()
                         .child(
                             div()
-                                .w(px(52.))
+                                .w(px(48.))
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
                                 .text_xs()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.muted_foreground)
@@ -90,6 +97,8 @@ pub fn render_cpu(
                         )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_xs()
                                 .font_medium()
                                 .text_color(theme.foreground)
@@ -100,11 +109,13 @@ pub fn render_cpu(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap_3()
+                        .gap_2()
                         .flex_shrink_0()
                         .child(
                             div()
-                                .w(px(56.))
+                                .w(px(52.))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
                                 .text_right()
                                 .text_xs()
                                 .font_semibold()
@@ -114,7 +125,9 @@ pub fn render_cpu(
                         )
                         .child(
                             div()
-                                .w(px(72.))
+                                .w(px(66.))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
                                 .text_right()
                                 .text_xs()
                                 .font_family(theme.mono_font_family.clone())
@@ -128,12 +141,14 @@ pub fn render_cpu(
     v_flex()
         .id("cpu-scroll")
         .size_full()
+        .min_w_0()
         .overflow_y_scrollbar()
         .p_4()
         .gap_4()
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .flex_wrap()
                 .gap_3()
                 .child(kpi_card(
@@ -207,6 +222,7 @@ pub fn render_cpu(
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .gap_4()
                 .items_start()
                 .child(
@@ -224,7 +240,9 @@ pub fn render_cpu(
                 )
                 .child(
                     card(cx)
-                        .w(px(360.))
+                        .w(px(330.))
+                        .max_w(relative(0.45))
+                        .min_w(px(230.))
                         .flex_shrink_0()
                         .child(card_header(
                             LucideIcon::List,

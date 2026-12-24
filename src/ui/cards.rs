@@ -93,6 +93,7 @@ pub fn card_header(
                 )
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_sm()
@@ -104,8 +105,10 @@ pub fn card_header(
         .when_some(trailing, |this, text| {
             this.child(
                 div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
+                    .min_w_0()
+                    .max_w(relative(0.55))
+                    .truncate()
+                    .text_right()
                     .text_xs()
                     .font_family(theme.mono_font_family.clone())
                     .text_color(theme.muted_foreground)
@@ -130,14 +133,20 @@ pub fn kpi_card(
     let id = id.into();
     card(cx)
         .flex_1()
-        .min_w(px(180.))
+        .min_w(px(170.))
         .gap_2()
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_xs()
                         .font_medium()
                         .text_color(theme.muted_foreground)
@@ -146,6 +155,7 @@ pub fn kpi_card(
                 .child(
                     div()
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
                         .justify_center()
                         .size(px(24.))
@@ -157,6 +167,9 @@ pub fn kpi_card(
         )
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .truncate()
                 .text_xl()
                 .font_bold()
                 .font_family(theme.mono_font_family.clone())
@@ -173,6 +186,8 @@ pub fn kpi_card(
         })
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .truncate()
@@ -196,6 +211,8 @@ pub fn single_area_chart(
     if history.len() < 2 {
         return div()
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .h(height)
             .flex()
             .items_center()
@@ -231,7 +248,12 @@ pub fn single_area_chart(
             .y_tick_format(|v| format!("{v:.0}%"));
     }
 
-    div().w_full().h(height).child(chart)
+    div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .h(height)
+        .child(chart)
 }
 
 /// Dual-series live area chart for paired metrics such as Download/Upload or Read/Write.
@@ -252,6 +274,8 @@ pub fn dual_area_chart(
     if history.len() < 2 {
         return div()
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .h(height)
             .flex()
             .items_center()
@@ -298,7 +322,12 @@ pub fn dual_area_chart(
         })
         .grid(true);
 
-    div().w_full().h(height).child(chart)
+    div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .h(height)
+        .child(chart)
 }
 
 /// Multi-series live area chart for hardware power (CPU W, GPU W, System/Total W).
@@ -315,6 +344,8 @@ pub fn watts_area_chart(
     if history.len() < 2 {
         return div()
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .h(height)
             .flex()
             .items_center()
@@ -369,7 +400,12 @@ pub fn watts_area_chart(
         .y_tick_format(|v| format!("{v:.1}W"))
         .grid(true);
 
-    div().w_full().h(height).child(chart)
+    div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .h(height)
+        .child(chart)
 }
 
 /// Multi-segment horizontal breakdown bar modeled after macOS storage/memory bars.
@@ -377,6 +413,7 @@ pub fn segmented_bar(segments: &[(f32, Hsla)], cx: &App) -> Div {
     let theme = cx.theme();
     let mut bar = h_flex()
         .w_full()
+        .min_w_0()
         .h(px(10.))
         .rounded_full()
         .overflow_hidden()
@@ -401,6 +438,8 @@ pub fn legend_chip(
 ) -> Div {
     let theme = cx.theme();
     h_flex()
+        .min_w_0()
+        .overflow_hidden()
         .items_center()
         .justify_between()
         .gap_2()
@@ -412,11 +451,22 @@ pub fn legend_chip(
         .border_color(theme.border.opacity(0.6))
         .child(
             h_flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap_1p5()
-                .child(div().size(px(8.)).rounded_full().bg(dot_color))
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(dot_color),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(label.into()),
@@ -424,6 +474,10 @@ pub fn legend_chip(
         )
         .child(
             div()
+                .min_w_0()
+                .max_w(relative(0.6))
+                .truncate()
+                .text_right()
                 .text_xs()
                 .font_semibold()
                 .font_family(theme.mono_font_family.clone())
@@ -441,6 +495,8 @@ pub fn key_value_row(
     let theme = cx.theme();
     h_flex()
         .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .items_center()
         .justify_between()
         .gap_2()
@@ -449,12 +505,19 @@ pub fn key_value_row(
         .border_color(theme.border.opacity(0.45))
         .child(
             div()
+                .min_w_0()
+                .max_w(relative(0.5))
+                .truncate()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(label.into()),
         )
         .child(
             div()
+                .flex_1()
+                .min_w_0()
+                .text_right()
+                .truncate()
                 .text_xs()
                 .font_medium()
                 .font_family(theme.mono_font_family.clone())
@@ -480,8 +543,9 @@ pub fn core_bar_tile(
     };
 
     v_flex()
-        .min_w(px(88.))
+        .min_w(px(96.))
         .flex_1()
+        .overflow_hidden()
         .p_2()
         .gap_1p5()
         .rounded_lg()
@@ -490,10 +554,15 @@ pub fn core_bar_tile(
         .border_color(theme.border.opacity(0.55))
         .child(
             h_flex()
+                .w_full()
+                .min_w_0()
                 .items_center()
                 .justify_between()
+                .gap_1()
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_xs()
                         .font_semibold()
                         .font_family(theme.mono_font_family.clone())
@@ -502,6 +571,9 @@ pub fn core_bar_tile(
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
+                        .text_right()
                         .text_xs()
                         .font_family(theme.mono_font_family.clone())
                         .text_color(color)
@@ -512,6 +584,9 @@ pub fn core_bar_tile(
         .when(!freq_text.is_empty(), |this| {
             this.child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
                     .text_color(theme.muted_foreground)
                     .text_size(px(10.))
                     .font_family(theme.mono_font_family.clone())

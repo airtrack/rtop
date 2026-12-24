@@ -563,11 +563,17 @@ impl RtopApp {
         TitleBar::new().child(
             h_flex()
                 .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .pr_3()
                 .child(
                     h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
                         .items_center()
                         .gap_2()
                         .child(
@@ -581,6 +587,8 @@ impl RtopApp {
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
                                 .text_sm()
                                 .font_bold()
                                 .text_color(theme.foreground)
@@ -589,6 +597,8 @@ impl RtopApp {
                         .when(!self.snapshot.cpu.brand.is_empty(), |this| {
                             this.child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .px_2()
                                     .py_0p5()
                                     .rounded_md()
@@ -600,15 +610,23 @@ impl RtopApp {
                         })
                         .child(
                             h_flex()
+                                .flex_shrink_0()
                                 .items_center()
                                 .gap_1p5()
                                 .px_2()
                                 .py_0p5()
                                 .rounded_full()
                                 .bg(status_dot.opacity(0.14))
-                                .child(div().size(px(6.)).rounded_full().bg(status_dot))
                                 .child(
                                     div()
+                                        .flex_shrink_0()
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(status_dot),
+                                )
+                                .child(
+                                    div()
+                                        .whitespace_nowrap()
                                         .text_xs()
                                         .font_medium()
                                         .text_color(status_dot)
@@ -618,8 +636,9 @@ impl RtopApp {
                 )
                 .child(
                     h_flex()
+                        .flex_shrink_0()
                         .items_center()
-                        .gap_1p5()
+                        .gap_1()
                         .child(
                             Button::new("btn-eco")
                                 .xsmall()
@@ -745,6 +764,8 @@ impl RtopApp {
                     .active(active_tab == Some(MonitorTab::Cpu))
                     .suffix(move |_, cx| {
                         div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_xs()
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_color(cx.theme().muted_foreground)
@@ -761,6 +782,8 @@ impl RtopApp {
                     .active(active_tab == Some(MonitorTab::Memory))
                     .suffix(move |_, cx| {
                         div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_xs()
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_color(cx.theme().muted_foreground)
@@ -777,6 +800,8 @@ impl RtopApp {
                     .active(active_tab == Some(MonitorTab::GpuPower))
                     .suffix(move |_, cx| {
                         div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_xs()
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_color(cx.theme().muted_foreground)
@@ -793,6 +818,8 @@ impl RtopApp {
                     .active(active_tab == Some(MonitorTab::Processes))
                     .suffix(move |_, cx| {
                         div()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .text_xs()
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_color(cx.theme().muted_foreground)
@@ -815,10 +842,13 @@ impl RtopApp {
         let header = SidebarHeader::new().child(
             v_flex()
                 .w_full()
+                .min_w_0()
                 .gap_0p5()
                 .overflow_hidden()
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_sm()
                         .font_semibold()
                         .text_color(theme.sidebar_foreground)
@@ -832,6 +862,8 @@ impl RtopApp {
                 .when(!self.sidebar_collapsed, |this| {
                     this.child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .truncate()
@@ -855,9 +887,14 @@ impl RtopApp {
         } else {
             v_flex()
                 .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .gap_2()
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
                         .text_xs()
                         .font_medium()
                         .text_color(theme.muted_foreground)
@@ -865,13 +902,25 @@ impl RtopApp {
                 )
                 .child(
                     v_flex()
+                        .w_full()
+                        .min_w_0()
                         .gap_1()
                         .child(
-                            h_flex().justify_between().text_xs().child("CPU").child(
-                                div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .child(format_pct(cpu_pct)),
-                            ),
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .text_xs()
+                                .child(div().min_w_0().truncate().child("CPU"))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .child(format_pct(cpu_pct)),
+                                ),
                         )
                         .child(
                             Progress::new("sb-cpu")
@@ -882,14 +931,22 @@ impl RtopApp {
                 )
                 .child(
                     v_flex()
+                        .w_full()
+                        .min_w_0()
                         .gap_1()
                         .child(
                             h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
                                 .justify_between()
+                                .gap_2()
                                 .text_xs()
-                                .child(s.tab_memory)
+                                .child(div().min_w_0().truncate().child(s.tab_memory))
                                 .child(
                                     div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .font_family(theme.mono_font_family.clone())
                                         .child(format_pct(mem_pct)),
                                 ),
@@ -919,8 +976,11 @@ impl RtopApp {
         let can_close = self.open_tabs.len() > 1;
 
         let mut bar = TabBar::new("rtop-tabs")
+            .w_full()
+            .min_w_0()
             .underline()
             .small()
+            .menu(true)
             .px_3()
             .border_b_1()
             .border_color(cx.theme().border)
@@ -988,11 +1048,16 @@ impl RtopApp {
             }
             None => v_flex()
                 .size_full()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .justify_center()
+                .px_4()
                 .gap_3()
                 .child(
                     div()
+                        .max_w_full()
+                        .text_center()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child(s.all_tabs_closed_hint),
@@ -1017,6 +1082,7 @@ impl Render for RtopApp {
 
         v_flex()
             .size_full()
+            .overflow_hidden()
             .bg(theme.background)
             .text_color(theme.foreground)
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
@@ -1068,18 +1134,23 @@ impl Render for RtopApp {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .child(self.render_sidebar(cx))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            .overflow_hidden()
                             .child(self.render_tab_bar(cx))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .child(self.render_active_body(cx)),
                             ),
                     ),

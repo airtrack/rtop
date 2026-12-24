@@ -58,6 +58,8 @@ pub fn render_storage_net(
                                 .child(
                                     div()
                                         .flex_shrink_0()
+                                        .max_w(px(72.))
+                                        .truncate()
                                         .px_1p5()
                                         .py_0p5()
                                         .rounded_sm()
@@ -99,16 +101,25 @@ pub fn render_storage_net(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_start()
                                 .child(vol.mount_point.clone()),
                         )
-                        .child(div().flex_shrink_0().whitespace_nowrap().child(format!(
-                            "{}: {}  ·  {}: {}",
-                            s.disk_used,
-                            format_bytes(vol.used_bytes),
-                            s.disk_free,
-                            format_bytes(vol.available_bytes),
-                        ))),
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .max_w(relative(0.65))
+                                .truncate()
+                                .text_right()
+                                .child(format!(
+                                    "{}: {}  ·  {}: {}",
+                                    s.disk_used,
+                                    format_bytes(vol.used_bytes),
+                                    s.disk_free,
+                                    format_bytes(vol.available_bytes),
+                                )),
+                        ),
                 ),
         );
     }
@@ -148,7 +159,9 @@ pub fn render_storage_net(
                             .child(
                                 h_flex()
                                     .flex_shrink_0()
-                                    .gap_3()
+                                    .max_w(relative(0.65))
+                                    .overflow_hidden()
+                                    .gap_2()
                                     .text_xs()
                                     .font_family(theme.mono_font_family.clone())
                                     .child(div().whitespace_nowrap().text_color(theme.cyan).child(
@@ -177,12 +190,14 @@ pub fn render_storage_net(
     v_flex()
         .id("storage-net-scroll")
         .size_full()
+        .min_w_0()
         .overflow_y_scrollbar()
         .p_4()
         .gap_4()
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .gap_4()
                 .items_stretch()
                 .child(
@@ -253,6 +268,7 @@ pub fn render_storage_net(
         .child(
             h_flex()
                 .w_full()
+                .min_w_0()
                 .gap_4()
                 .items_start()
                 .child(
