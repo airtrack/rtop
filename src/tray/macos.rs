@@ -35,10 +35,18 @@ const K_CT_FONT_UI_FONT_SYSTEM: u32 = 2;
 const K_CT_FONT_TRAIT_BOLD: u32 = 2;
 const NS_APPLICATION_ACTIVATION_POLICY_REGULAR: isize = 0;
 const NS_APPLICATION_ACTIVATION_POLICY_ACCESSORY: isize = 1;
+const NS_IMAGE_ONLY: usize = 1;
 
-const MENU_WIDTH_PT: f64 = 112.0;
 const MENU_HEIGHT_PT: f64 = 22.0;
 const RETINA_SCALE: f64 = 2.0;
+const BOX_STROKE_PT: f64 = 0.75;
+const HALF_STROKE_PT: f64 = BOX_STROKE_PT * 0.5;
+const EDGE_PAD_PT: f64 = 1.5;
+const CPU_BOX_W: f64 = 19.0;
+const MEM_BOX_W: f64 = 8.0;
+const ICON_TEXT_GAP_PT: f64 = 3.0;
+const DIVIDER_GAP_PT: f64 = 4.5;
+const DIVIDER_W: f64 = 0.75;
 
 const TAG_OPEN_MAIN: isize = 1;
 const TAG_TAB_OVERVIEW: isize = 10;
@@ -192,6 +200,12 @@ unsafe extern "C" {
         sym_trait_mask: u32,
     ) -> CTFontRef;
     fn CTLineCreateWithAttributedString(attr_string: CFAttributedStringRef) -> CTLineRef;
+    fn CTLineGetTypographicBounds(
+        line: CTLineRef,
+        ascent: *mut f64,
+        descent: *mut f64,
+        leading: *mut f64,
+    ) -> f64;
     fn CTLineDraw(line: CTLineRef, context: CGContextRef);
 }
 
@@ -244,6 +258,11 @@ unsafe fn msg_void_bool(obj: Id, s: Sel, a: bool) {
 
 unsafe fn msg_void_isize(obj: Id, s: Sel, a: isize) {
     let f: unsafe extern "C" fn(Id, Sel, isize) = unsafe { transmute(objc_msgSend as *const ()) };
+    unsafe { f(obj, s, a) }
+}
+
+unsafe fn msg_void_usize(obj: Id, s: Sel, a: usize) {
+    let f: unsafe extern "C" fn(Id, Sel, usize) = unsafe { transmute(objc_msgSend as *const ()) };
     unsafe { f(obj, s, a) }
 }
 
@@ -393,6 +412,11 @@ impl MacStatusBar {
                 return None;
             }
             let _ = msg_id(status_item, sel(b"retain\0"));
+
+            let button = msg_id(status_item, sel(b"button\0"));
+            if !button.is_null() {
+                msg_void_usize(button, sel(b"setImagePosition:\0"), NS_IMAGE_ONLY);
+            }
 
             let t_cls = target_class();
             if t_cls.is_null() {
@@ -572,7 +596,7 @@ impl MacStatusBar {
             }
 
             let is_dark = is_button_dark(button);
-            let cg_image = render_status_cg_image(
+            if let Some(rendered) = render_status_cg_image(
                 cpu_bars,
                 cpu_pct,
                 mem_pct,
@@ -580,17 +604,16 @@ impl MacStatusBar {
                 is_dark,
                 self.label_font,
                 self.value_font,
-            );
-            if !cg_image.is_null() {
+            ) {
                 let img_alloc = msg_id(cls(b"NSImage\0"), sel(b"alloc\0"));
                 let init_cg: unsafe extern "C" fn(Id, Sel, CGImageRef, CGSize) -> Id =
                     transmute(objc_msgSend as *const ());
                 let ns_img = init_cg(
                     img_alloc,
                     sel(b"initWithCGImage:size:\0"),
-                    cg_image,
+                    rendered.cg_image,
                     CGSize {
-                        width: MENU_WIDTH_PT,
+                        width: rendered.width_pt,
                         height: MENU_HEIGHT_PT,
                     },
                 );
@@ -598,7 +621,7 @@ impl MacStatusBar {
                     msg_void_id(button, sel(b"setImage:\0"), ns_img);
                     msg_void(ns_img, sel(b"release\0"));
                 }
-                CGImageRelease(cg_image);
+                CGImageRelease(rendered.cg_image);
             }
             objc_autoreleasePoolPop(pool);
         }
@@ -777,6 +800,60 @@ fn bar_rgb(pct: f32, default_rgb: (f64, f64, f64), paused: bool) -> (f64, f64, f
     }
 }
 
+struct RenderedStatusImage {
+    cg_image: CGImageRef,
+    width_pt: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StatusLayout {
+    width_pt: f64,
+    cpu_box_x: f64,
+    cpu_text_x: f64,
+    divider_x: f64,
+    mem_box_x: f64,
+    mem_text_x: f64,
+}
+
+/// Computes horizontal coordinates sized to measured CoreText metrics so left/right
+/// margins stay symmetric and the width remains stable across all 0–99% values.
+unsafe fn compute_status_layout(
+    cpu_str: &str,
+    mem_str: &str,
+    label_font: CTFontRef,
+    value_font: CTFontRef,
+) -> StatusLayout {
+    unsafe {
+        let two_digit_w = measure_text_width("99%", value_font);
+        let cpu_slot_w = measure_text_width("CPU", label_font)
+            .max(two_digit_w)
+            .max(measure_text_width(cpu_str, value_font));
+        let mem_slot_w = measure_text_width("MEM", label_font)
+            .max(two_digit_w)
+            .max(measure_text_width(mem_str, value_font));
+
+        // Measure all positions relative to the visual left edge of `cpu_box` (stroke included).
+        let cpu_box_rel_x = HALF_STROKE_PT;
+        let cpu_text_rel_x = cpu_box_rel_x + CPU_BOX_W + ICON_TEXT_GAP_PT;
+        let divider_rel_x = cpu_text_rel_x + cpu_slot_w + DIVIDER_GAP_PT;
+        let mem_box_rel_x = divider_rel_x + DIVIDER_W + DIVIDER_GAP_PT + HALF_STROKE_PT;
+        let mem_text_rel_x = mem_box_rel_x + MEM_BOX_W + ICON_TEXT_GAP_PT;
+        let content_w = mem_text_rel_x + mem_slot_w;
+
+        let width_pt = (content_w + 2.0 * EDGE_PAD_PT).ceil();
+        let origin_x = (width_pt - content_w) * 0.5;
+
+        StatusLayout {
+            width_pt,
+            cpu_box_x: origin_x + cpu_box_rel_x,
+            cpu_text_x: origin_x + cpu_text_rel_x,
+            divider_x: origin_x + divider_rel_x,
+            mem_box_x: origin_x + mem_box_rel_x,
+            mem_text_x: origin_x + mem_text_rel_x,
+        }
+    }
+}
+
 /// Renders a crisp `@2x` Retina image containing:
 /// - CPU: 5-bar mini histogram (proportional to recent CPU %) + stacked `CPU` / `XX%`
 /// - MEM: vertical proportion gauge bar (filled by Memory %) + stacked `MEM` / `XX%`
@@ -789,9 +866,13 @@ unsafe fn render_status_cg_image(
     is_dark: bool,
     label_font: CTFontRef,
     value_font: CTFontRef,
-) -> CGImageRef {
+) -> Option<RenderedStatusImage> {
     unsafe {
-        let width_px = (MENU_WIDTH_PT * RETINA_SCALE) as usize;
+        let cpu_str = format!("{:.0}%", cpu_pct.clamp(0.0, 100.0));
+        let mem_str = format!("{:.0}%", mem_pct.clamp(0.0, 100.0));
+        let layout = compute_status_layout(&cpu_str, &mem_str, label_font, value_font);
+
+        let width_px = (layout.width_pt * RETINA_SCALE) as usize;
         let height_px = (MENU_HEIGHT_PT * RETINA_SCALE) as usize;
         let space = CGColorSpaceCreateDeviceRGB();
         let ctx = CGBitmapContextCreate(
@@ -805,9 +886,42 @@ unsafe fn render_status_cg_image(
         );
         if ctx.is_null() {
             CGColorSpaceRelease(space);
-            return null_mut();
+            return None;
         }
 
+        draw_status_contents(
+            ctx, &layout, cpu_bars, &cpu_str, mem_pct, &mem_str, paused, is_dark, label_font,
+            value_font,
+        );
+
+        let cg_image = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(space);
+        if cg_image.is_null() {
+            None
+        } else {
+            Some(RenderedStatusImage {
+                cg_image,
+                width_pt: layout.width_pt,
+            })
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_status_contents(
+    ctx: CGContextRef,
+    layout: &StatusLayout,
+    cpu_bars: &[f32],
+    cpu_str: &str,
+    mem_pct: f32,
+    mem_str: &str,
+    paused: bool,
+    is_dark: bool,
+    label_font: CTFontRef,
+    value_font: CTFontRef,
+) {
+    unsafe {
         CGContextScaleCTM(ctx, RETINA_SCALE, RETINA_SCALE);
         CGContextSetShouldAntialias(ctx, true);
         CGContextSetAllowsFontSmoothing(ctx, true);
@@ -829,11 +943,14 @@ unsafe fn render_status_cg_image(
             )
         };
 
-        // 1. CPU 5-bar mini histogram container (x: 3..22, y: 3..19)
+        // 1. CPU 5-bar mini histogram container
         let cpu_box = CGRect {
-            origin: CGPoint { x: 3.0, y: 3.0 },
+            origin: CGPoint {
+                x: layout.cpu_box_x,
+                y: 3.0,
+            },
             size: CGSize {
-                width: 19.0,
+                width: CPU_BOX_W,
                 height: 16.0,
             },
         };
@@ -872,29 +989,34 @@ unsafe fn render_status_cg_image(
             CGPathRelease(path);
         }
 
-        // CPU stacked text (x: 25..56)
-        draw_text(ctx, "CPU", 25.0, 12.8, label_font, muted_rgb);
-        let cpu_str = format!("{:.0}%", cpu_pct.clamp(0.0, 100.0));
-        draw_text(ctx, &cpu_str, 25.0, 3.2, value_font, fg_rgb);
+        // CPU stacked text
+        draw_text(ctx, "CPU", layout.cpu_text_x, 12.8, label_font, muted_rgb);
+        draw_text(ctx, cpu_str, layout.cpu_text_x, 3.2, value_font, fg_rgb);
 
-        // Subtle vertical divider (x: 59)
+        // Subtle vertical divider
         CGContextSetRGBFillColor(ctx, border_rgba.0, border_rgba.1, border_rgba.2, 0.65);
         CGContextFillRect(
             ctx,
             CGRect {
-                origin: CGPoint { x: 59.0, y: 4.5 },
+                origin: CGPoint {
+                    x: layout.divider_x,
+                    y: 4.5,
+                },
                 size: CGSize {
-                    width: 0.75,
+                    width: DIVIDER_W,
                     height: 13.0,
                 },
             },
         );
 
-        // 2. Memory vertical proportion bar meter (x: 64..72, y: 3..19)
+        // 2. Memory vertical proportion bar meter
         let mem_box = CGRect {
-            origin: CGPoint { x: 64.0, y: 3.0 },
+            origin: CGPoint {
+                x: layout.mem_box_x,
+                y: 3.0,
+            },
             size: CGSize {
-                width: 8.0,
+                width: MEM_BOX_W,
                 height: 16.0,
             },
         };
@@ -924,15 +1046,9 @@ unsafe fn render_status_cg_image(
         CGContextFillPath(ctx);
         CGPathRelease(fill_path);
 
-        // MEM stacked text (x: 75..109)
-        draw_text(ctx, "MEM", 75.5, 12.8, label_font, muted_rgb);
-        let mem_str = format!("{:.0}%", mem_pct.clamp(0.0, 100.0));
-        draw_text(ctx, &mem_str, 75.5, 3.2, value_font, fg_rgb);
-
-        let image = CGBitmapContextCreateImage(ctx);
-        CGContextRelease(ctx);
-        CGColorSpaceRelease(space);
-        image
+        // MEM stacked text
+        draw_text(ctx, "MEM", layout.mem_text_x, 12.8, label_font, muted_rgb);
+        draw_text(ctx, mem_str, layout.mem_text_x, 3.2, value_font, fg_rgb);
     }
 }
 
@@ -956,10 +1072,63 @@ unsafe fn draw_rounded_box(
             stroke_rgba.2,
             stroke_rgba.3,
         );
-        CGContextSetLineWidth(ctx, 0.75);
+        CGContextSetLineWidth(ctx, BOX_STROKE_PT);
         CGContextAddPath(ctx, path);
         CGContextStrokePath(ctx);
         CGPathRelease(path);
+    }
+}
+
+unsafe fn create_ct_line(text: &str, font: CTFontRef, color: Option<CGColorRef>) -> CTLineRef {
+    unsafe {
+        let cf_text = cf_string(text);
+        if cf_text.is_null() {
+            return null();
+        }
+        let attrs = if let Some(color) = color {
+            let keys = [
+                kCTFontAttributeName.cast(),
+                kCTForegroundColorAttributeName.cast(),
+            ];
+            let vals = [font.cast(), color.cast()];
+            CFDictionaryCreate(
+                kCFAllocatorDefault,
+                keys.as_ptr(),
+                vals.as_ptr(),
+                2,
+                &kCFTypeDictionaryKeyCallBacks as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const c_void,
+            )
+        } else {
+            let keys = [kCTFontAttributeName.cast()];
+            let vals = [font.cast()];
+            CFDictionaryCreate(
+                kCFAllocatorDefault,
+                keys.as_ptr(),
+                vals.as_ptr(),
+                1,
+                &kCFTypeDictionaryKeyCallBacks as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const c_void,
+            )
+        };
+        let attr_str = CFAttributedStringCreate(kCFAllocatorDefault, cf_text, attrs);
+        let line = CTLineCreateWithAttributedString(attr_str);
+        CFRelease(attr_str);
+        CFRelease(attrs);
+        CFRelease(cf_text);
+        line
+    }
+}
+
+unsafe fn measure_text_width(text: &str, font: CTFontRef) -> f64 {
+    unsafe {
+        let line = create_ct_line(text, font, None);
+        if line.is_null() {
+            return 0.0;
+        }
+        let width = CTLineGetTypographicBounds(line, null_mut(), null_mut(), null_mut());
+        CFRelease(line);
+        width
     }
 }
 
@@ -972,36 +1141,15 @@ unsafe fn draw_text(
     rgba: (f64, f64, f64, f64),
 ) {
     unsafe {
-        let cf_text = cf_string(text);
-        if cf_text.is_null() {
-            return;
-        }
         let color = CGColorCreateGenericRGB(rgba.0, rgba.1, rgba.2, rgba.3);
-        let keys = [
-            kCTFontAttributeName.cast(),
-            kCTForegroundColorAttributeName.cast(),
-        ];
-        let vals = [font.cast(), color.cast()];
-        let attrs = CFDictionaryCreate(
-            kCFAllocatorDefault,
-            keys.as_ptr(),
-            vals.as_ptr(),
-            2,
-            &kCFTypeDictionaryKeyCallBacks as *const c_void,
-            &kCFTypeDictionaryValueCallBacks as *const c_void,
-        );
-        let attr_str = CFAttributedStringCreate(kCFAllocatorDefault, cf_text, attrs);
-        let line = CTLineCreateWithAttributedString(attr_str);
-
-        CGContextSetTextMatrix(ctx, IDENTITY_TRANSFORM);
-        CGContextSetTextPosition(ctx, x, y);
-        CTLineDraw(line, ctx);
-
-        CFRelease(line);
-        CFRelease(attr_str);
-        CFRelease(attrs);
+        let line = create_ct_line(text, font, Some(color));
+        if !line.is_null() {
+            CGContextSetTextMatrix(ctx, IDENTITY_TRANSFORM);
+            CGContextSetTextPosition(ctx, x, y);
+            CTLineDraw(line, ctx);
+            CFRelease(line);
+        }
         CGColorRelease(color);
-        CFRelease(cf_text);
     }
 }
 
@@ -1051,7 +1199,7 @@ mod tests {
         unsafe {
             let label = create_label_font(7.0);
             let value = create_value_font(9.5);
-            let img = render_status_cg_image(
+            let rendered = render_status_cg_image(
                 &[12.0, 28.0, 55.0, 74.0, 91.0],
                 91.0,
                 64.0,
@@ -1059,9 +1207,96 @@ mod tests {
                 true,
                 label,
                 value,
-            );
-            assert!(!img.is_null());
-            CGImageRelease(img);
+            )
+            .expect("status image should render");
+            assert!(!rendered.cg_image.is_null());
+            assert!(rendered.width_pt > 60.0 && rendered.width_pt < 95.0);
+            CGImageRelease(rendered.cg_image);
+            CFRelease(label);
+            CFRelease(value);
+        }
+    }
+
+    #[test]
+    fn status_image_has_symmetric_horizontal_margins_and_stable_width() {
+        unsafe {
+            let label = create_label_font(7.0);
+            let value = create_value_font(9.5);
+
+            let measure_margins = |cpu_pct: f32, mem_pct: f32| -> (f64, usize, usize) {
+                let cpu_str = format!("{:.0}%", cpu_pct);
+                let mem_str = format!("{:.0}%", mem_pct);
+                let layout = compute_status_layout(&cpu_str, &mem_str, label, value);
+                let width_px = (layout.width_pt * RETINA_SCALE) as usize;
+                let height_px = (MENU_HEIGHT_PT * RETINA_SCALE) as usize;
+                let mut buf = vec![0u8; width_px * height_px * 4];
+                let space = CGColorSpaceCreateDeviceRGB();
+                let ctx = CGBitmapContextCreate(
+                    buf.as_mut_ptr().cast(),
+                    width_px,
+                    height_px,
+                    8,
+                    width_px * 4,
+                    space,
+                    K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST,
+                );
+                assert!(!ctx.is_null());
+                draw_status_contents(
+                    ctx,
+                    &layout,
+                    &[12.0, 28.0, 55.0, 74.0, cpu_pct],
+                    &cpu_str,
+                    mem_pct,
+                    &mem_str,
+                    false,
+                    true,
+                    label,
+                    value,
+                );
+                CGContextRelease(ctx);
+                CGColorSpaceRelease(space);
+
+                let mut min_x = width_px;
+                let mut max_x = 0usize;
+                for y in 0..height_px {
+                    for x in 0..width_px {
+                        let alpha = buf[(y * width_px + x) * 4 + 3];
+                        if alpha > 8 {
+                            min_x = min_x.min(x);
+                            max_x = max_x.max(x);
+                        }
+                    }
+                }
+                let left_margin = min_x;
+                let right_margin = width_px - 1 - max_x;
+                (layout.width_pt, left_margin, right_margin)
+            };
+
+            let (w_typical, left_t, right_t) = measure_margins(12.0, 67.0);
+            let (w_single, left_s, right_s) = measure_margins(5.0, 8.0);
+            let (w_high, left_h, right_h) = measure_margins(99.0, 99.0);
+            let (w_full, left_f, right_f) = measure_margins(100.0, 100.0);
+
+            // Width must not jitter between 1-digit and 2-digit values.
+            assert_eq!(w_typical, w_single);
+            assert_eq!(w_typical, w_high);
+            assert!(w_full > w_typical);
+
+            // Visual left and right margins must be balanced within 1pt (2px @2x).
+            for (left, right) in [
+                (left_t, right_t),
+                (left_s, right_s),
+                (left_h, right_h),
+                (left_f, right_f),
+            ] {
+                assert!(left >= 2, "left ink clipped: {left}px");
+                assert!(right >= 2, "right ink clipped: {right}px");
+                assert!(
+                    left.abs_diff(right) <= 2,
+                    "asymmetric margins: left={left}px, right={right}px"
+                );
+            }
+
             CFRelease(label);
             CFRelease(value);
         }
