@@ -40,7 +40,7 @@ use crate::model::{
 };
 use crate::ui::cards::usage_color;
 use crate::ui::processes::{PROCESS_ROW_HEIGHT, ProcessColumn};
-use crate::ui::storage_net::SOCKET_ROW_HEIGHT;
+use crate::ui::storage_net::{SOCKET_ROW_HEIGHT, SocketColumn};
 
 actions!(
     rtop,
@@ -258,6 +258,8 @@ pub struct RtopApp {
     pub(crate) socket_row_sizes: Rc<Vec<Size<Pixels>>>,
     pub(crate) socket_scroll: VirtualListScrollHandle,
     pub(crate) socket_h_scroll: ScrollHandle,
+    pub(crate) socket_col_widths: HashMap<SocketColumn, Pixels>,
+    pub(crate) socket_resizing_col: Option<(SocketColumn, Pixels, Pixels)>,
     refresh_interval_ms: u64,
     _subscriptions: Vec<Subscription>,
     _poll_task: Task<()>,
@@ -418,6 +420,8 @@ impl RtopApp {
             socket_row_sizes: Rc::new(Vec::new()),
             socket_scroll: VirtualListScrollHandle::new(),
             socket_h_scroll: ScrollHandle::new(),
+            socket_col_widths: HashMap::new(),
+            socket_resizing_col: None,
             refresh_interval_ms,
             _subscriptions: vec![
                 search_sub,
@@ -558,6 +562,52 @@ impl RtopApp {
         if self.socket_proto_filter != filter {
             self.socket_proto_filter = filter;
             self.rebuild_socket_rows();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn socket_column_width(&self, col: SocketColumn) -> Pixels {
+        self.socket_col_widths
+            .get(&col)
+            .copied()
+            .unwrap_or_else(|| col.default_width())
+    }
+
+    pub(crate) fn start_socket_col_resize(
+        &mut self,
+        col: SocketColumn,
+        origin_x: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let width = self.socket_column_width(col);
+        self.socket_resizing_col = Some((col, origin_x, width));
+        cx.notify();
+    }
+
+    pub(crate) fn update_socket_col_resize(
+        &mut self,
+        col: SocketColumn,
+        current_x: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((active_col, origin_x, origin_w)) = self.socket_resizing_col
+            && active_col == col
+        {
+            let next = (origin_w + (current_x - origin_x)).clamp(col.min_width(), col.max_width());
+            self.socket_col_widths.insert(col, next);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_socket_col_resize(&mut self, cx: &mut Context<Self>) {
+        if self.socket_resizing_col.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_socket_col_width(&mut self, col: SocketColumn, cx: &mut Context<Self>) {
+        self.socket_resizing_col = None;
+        if self.socket_col_widths.remove(&col).is_some() {
             cx.notify();
         }
     }

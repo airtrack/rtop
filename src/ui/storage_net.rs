@@ -21,15 +21,205 @@ use crate::ui::cards::{card, card_header, dual_area_chart, key_value_row, usage_
 
 pub const SOCKET_ROW_HEIGHT: Pixels = px(28.);
 
-const SOCK_COL_PROTO_W: Pixels = px(58.);
-const SOCK_COL_STATE_W: Pixels = px(102.);
-const SOCK_COL_LOCAL_W: Pixels = px(185.);
-const SOCK_COL_REMOTE_W: Pixels = px(195.);
-const SOCK_COL_PROC_W: Pixels = px(168.);
-const SOCK_COL_PID_W: Pixels = px(64.);
-const SOCK_COL_USER_W: Pixels = px(92.);
-const SOCK_COL_TRAFFIC_W: Pixels = px(136.);
-const SOCK_TOTAL_W: Pixels = px(58. + 102. + 185. + 195. + 168. + 64. + 92. + 136. + 12.);
+#[derive(Clone, Copy)]
+struct SocketColResizeDrag(SocketColumn);
+
+impl Render for SocketColResizeDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SocketColumn {
+    Proto,
+    State,
+    Local,
+    Remote,
+    Process,
+    Pid,
+    User,
+    Traffic,
+}
+
+impl SocketColumn {
+    const ALL: [Self; 8] = [
+        Self::Proto,
+        Self::State,
+        Self::Local,
+        Self::Remote,
+        Self::Process,
+        Self::Pid,
+        Self::User,
+        Self::Traffic,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Proto => "sock-col-proto",
+            Self::State => "sock-col-state",
+            Self::Local => "sock-col-local",
+            Self::Remote => "sock-col-remote",
+            Self::Process => "sock-col-proc",
+            Self::Pid => "sock-col-pid",
+            Self::User => "sock-col-user",
+            Self::Traffic => "sock-col-traffic",
+        }
+    }
+
+    fn label(self, s: &'static Strings) -> &'static str {
+        match self {
+            Self::Proto => s.sockets_col_proto,
+            Self::State => s.sockets_col_state,
+            Self::Local => s.sockets_col_local,
+            Self::Remote => s.sockets_col_remote,
+            Self::Process => s.sockets_col_process,
+            Self::Pid => s.col_pid,
+            Self::User => s.sockets_col_user,
+            Self::Traffic => s.sockets_col_traffic,
+        }
+    }
+
+    fn sort_key(self) -> SocketSortKey {
+        match self {
+            Self::Proto => SocketSortKey::Proto,
+            Self::State => SocketSortKey::State,
+            Self::Local => SocketSortKey::Local,
+            Self::Remote => SocketSortKey::Remote,
+            Self::Process => SocketSortKey::Process,
+            Self::Pid => SocketSortKey::Pid,
+            Self::User => SocketSortKey::User,
+            Self::Traffic => SocketSortKey::Traffic,
+        }
+    }
+
+    fn align_right(self) -> bool {
+        matches!(self, Self::Pid | Self::Traffic)
+    }
+
+    pub(crate) fn default_width(self) -> Pixels {
+        match self {
+            Self::Proto => px(58.),
+            Self::State => px(102.),
+            Self::Local => px(185.),
+            Self::Remote => px(195.),
+            Self::Process => px(168.),
+            Self::Pid => px(64.),
+            Self::User => px(92.),
+            Self::Traffic => px(136.),
+        }
+    }
+
+    pub(crate) fn min_width(self) -> Pixels {
+        match self {
+            Self::Local | Self::Remote | Self::Process => px(80.),
+            _ => px(48.),
+        }
+    }
+
+    pub(crate) fn max_width(self) -> Pixels {
+        match self {
+            Self::Local | Self::Remote | Self::Process => px(480.),
+            _ => px(260.),
+        }
+    }
+
+    fn render_cell(self, sock: &SystemSocketInfo, width: Pixels, cx: &App) -> Div {
+        let theme = cx.theme();
+        let mono = theme.mono_font_family.clone();
+        let base = div()
+            .w(width)
+            .flex_shrink_0()
+            .pl_1p5()
+            .pr_2p5()
+            .truncate()
+            .text_xs();
+
+        match self {
+            Self::Proto => {
+                let color = if sock.proto.is_tcp() {
+                    theme.blue
+                } else {
+                    theme.cyan
+                };
+                base.font_semibold()
+                    .font_family(mono)
+                    .text_color(color)
+                    .child(sock.proto.label())
+            }
+            Self::State => {
+                let color = match sock.state {
+                    SocketState::Listen => theme.green,
+                    SocketState::Established => theme.blue,
+                    SocketState::TimeWait
+                    | SocketState::CloseWait
+                    | SocketState::FinWait1
+                    | SocketState::FinWait2
+                    | SocketState::Closing
+                    | SocketState::LastAck
+                    | SocketState::SynSent
+                    | SocketState::SynReceived => theme.yellow,
+                    SocketState::Closed | SocketState::Bound => theme.muted_foreground,
+                };
+                base.font_medium()
+                    .font_family(mono)
+                    .text_color(color)
+                    .child(sock.state.label())
+            }
+            Self::Local => base
+                .font_family(mono)
+                .text_color(theme.foreground)
+                .child(sock.local_endpoint()),
+            Self::Remote => base
+                .font_family(mono)
+                .text_color(theme.muted_foreground)
+                .child(sock.remote_endpoint()),
+            Self::Process => {
+                let label = if sock.process_name.is_empty() {
+                    format!("PID {}", sock.pid)
+                } else {
+                    format!("{} ↗", sock.process_name)
+                };
+                base.font_medium().text_color(theme.blue).child(label)
+            }
+            Self::Pid => base
+                .text_right()
+                .font_family(mono)
+                .text_color(theme.muted_foreground)
+                .child(sock.pid.to_string()),
+            Self::User => base
+                .text_color(theme.muted_foreground)
+                .child(if sock.user.is_empty() {
+                    "-".to_string()
+                } else {
+                    sock.user.clone()
+                }),
+            Self::Traffic => {
+                let text = if sock.rx_bytes > 0 || sock.tx_bytes > 0 {
+                    format!(
+                        "↓{} · ↑{}",
+                        format_bytes(sock.rx_bytes),
+                        format_bytes(sock.tx_bytes),
+                    )
+                } else {
+                    "-".to_string()
+                };
+                base.text_right()
+                    .font_family(mono)
+                    .text_color(theme.muted_foreground)
+                    .child(text)
+            }
+        }
+    }
+}
+
+fn socket_table_total_width(app: &RtopApp) -> Pixels {
+    // Include outer horizontal padding (`px_1p5` on both sides = 12px).
+    SocketColumn::ALL
+        .iter()
+        .map(|&col| app.socket_column_width(col))
+        .fold(px(12.), |acc, w| acc + w)
+}
 
 pub fn render_storage_net(app: &RtopApp, cx: &mut Context<RtopApp>) -> impl IntoElement {
     let s = app.locale.strings();
@@ -446,6 +636,8 @@ fn render_sockets_card(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
                 .child(state_bar),
         );
 
+    let total_width = socket_table_total_width(app);
+
     let table_box = v_flex()
         .w_full()
         .min_w_0()
@@ -455,7 +647,7 @@ fn render_sockets_card(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
         .border_color(border)
         .bg(background.opacity(0.45))
         .overflow_hidden()
-        .child(render_socket_table_header(app, s, cx))
+        .child(render_socket_table_header(app, total_width, s, cx))
         .child(if app.socket_rows.is_empty() {
             div()
                 .flex_1()
@@ -473,6 +665,20 @@ fn render_sockets_card(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
 
     card(cx)
         .w_full()
+        .on_drag_move::<SocketColResizeDrag>(cx.listener(
+            |this, e: &DragMoveEvent<SocketColResizeDrag>, _, cx| {
+                let col = e.drag(cx).0;
+                this.update_socket_col_resize(col, e.event.position.x, cx);
+            },
+        ))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.finish_socket_col_resize(cx)),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.finish_socket_col_resize(cx)),
+        )
         .child(card_header(
             LucideIcon::Network,
             cyan,
@@ -495,6 +701,7 @@ fn render_sockets_card(app: &RtopApp, s: &'static Strings, cx: &mut Context<Rtop
 
 fn render_socket_table_header(
     app: &RtopApp,
+    total_width: Pixels,
     s: &'static Strings,
     cx: &mut Context<RtopApp>,
 ) -> impl IntoElement {
@@ -502,75 +709,22 @@ fn render_socket_table_header(
     let muted_fg = cx.theme().muted_foreground;
     let table_head = cx.theme().table_head;
     let border = cx.theme().border;
-
-    let col_specs = [
-        (
-            "sock-col-proto",
-            s.sockets_col_proto,
-            SocketSortKey::Proto,
-            SOCK_COL_PROTO_W,
-            false,
-        ),
-        (
-            "sock-col-state",
-            s.sockets_col_state,
-            SocketSortKey::State,
-            SOCK_COL_STATE_W,
-            false,
-        ),
-        (
-            "sock-col-local",
-            s.sockets_col_local,
-            SocketSortKey::Local,
-            SOCK_COL_LOCAL_W,
-            false,
-        ),
-        (
-            "sock-col-remote",
-            s.sockets_col_remote,
-            SocketSortKey::Remote,
-            SOCK_COL_REMOTE_W,
-            false,
-        ),
-        (
-            "sock-col-proc",
-            s.sockets_col_process,
-            SocketSortKey::Process,
-            SOCK_COL_PROC_W,
-            false,
-        ),
-        (
-            "sock-col-pid",
-            s.col_pid,
-            SocketSortKey::Pid,
-            SOCK_COL_PID_W,
-            true,
-        ),
-        (
-            "sock-col-user",
-            s.sockets_col_user,
-            SocketSortKey::User,
-            SOCK_COL_USER_W,
-            false,
-        ),
-        (
-            "sock-col-traffic",
-            s.sockets_col_traffic,
-            SocketSortKey::Traffic,
-            SOCK_COL_TRAFFIC_W,
-            true,
-        ),
-    ];
+    let primary = cx.theme().primary;
 
     let mut header_row = h_flex()
-        .w(SOCK_TOTAL_W)
+        .w(total_width)
         .min_w_full()
         .flex_shrink_0()
         .items_center()
         .px_1p5();
 
-    for (id, label, key, width, align_right) in col_specs {
+    for (col_idx, &col) in SocketColumn::ALL.iter().enumerate() {
+        let key = col.sort_key();
         let active = app.socket_sort_key == key;
+        let col_w = app.socket_column_width(col);
+        let is_resizing = app
+            .socket_resizing_col
+            .is_some_and(|(active_col, _, _)| active_col == col);
         let arrow = if active {
             match app.socket_sort_order {
                 SortOrder::Asc => " ↑",
@@ -579,26 +733,84 @@ fn render_socket_table_header(
         } else {
             ""
         };
-        header_row = header_row.child(
-            h_flex()
-                .id(id)
-                .w(width)
-                .flex_shrink_0()
-                .overflow_hidden()
-                .items_center()
-                .px_1p5()
-                .py_1p5()
-                .text_xs()
-                .font_semibold()
-                .text_color(if active { fg } else { muted_fg })
-                .cursor_pointer()
-                .when(align_right, |el| el.justify_end())
-                .hover(move |el| el.text_color(fg))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_socket_sort(key, cx);
-                }))
-                .child(div().min_w_0().truncate().child(format!("{label}{arrow}"))),
-        );
+        let divider_color = if is_resizing {
+            primary
+        } else {
+            border.opacity(0.6)
+        };
+
+        let sort_area = h_flex()
+            .id(col.id())
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .items_center()
+            .pl_1p5()
+            .pr_2p5()
+            .py_1p5()
+            .text_xs()
+            .font_semibold()
+            .text_color(if active { fg } else { muted_fg })
+            .cursor_pointer()
+            .when(col.align_right(), |el| el.justify_end())
+            .hover(move |el| el.text_color(fg))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_socket_sort(key, cx);
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("{}{arrow}", col.label(s))),
+            );
+
+        let resize_handle = div()
+            .id(("sock-col-resize", col_idx))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(px(7.))
+            .flex()
+            .items_center()
+            .justify_end()
+            .pr(px(1.))
+            .occlude()
+            .cursor_col_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if e.click_count == 2 {
+                        this.reset_socket_col_width(col, cx);
+                    } else {
+                        this.start_socket_col_resize(col, e.position.x, cx);
+                    }
+                }),
+            )
+            .on_drag(SocketColResizeDrag(col), |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| *drag)
+            })
+            .child(
+                div()
+                    .w(if is_resizing { px(2.) } else { px(1.) })
+                    .h(px(14.))
+                    .rounded_full()
+                    .bg(divider_color)
+                    .hover(move |el| el.w(px(2.)).bg(primary)),
+            );
+
+        let cell = h_flex()
+            .relative()
+            .w(col_w)
+            .flex_shrink_0()
+            .items_center()
+            .overflow_hidden()
+            .child(sort_area)
+            .child(resize_handle);
+
+        header_row = header_row.child(cell);
     }
 
     h_flex()
@@ -631,13 +843,16 @@ fn render_socket_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
                 "sock-virtual-list",
                 item_sizes,
                 |this, range, _, cx| {
+                    let total_width = socket_table_total_width(this);
                     let viewport_w = this.socket_h_scroll.bounds().size.width;
-                    let max_scroll = (SOCK_TOTAL_W - viewport_w).max(px(0.));
+                    let max_scroll = (total_width - viewport_w).max(px(0.));
                     let offset_x = this.socket_h_scroll.offset().x.clamp(-max_scroll, px(0.));
 
                     range
                         .filter_map(|ix| this.socket_rows.get(ix).map(|sock| (ix, sock)))
-                        .map(|(ix, sock)| render_socket_row(ix, sock, offset_x, cx))
+                        .map(|(ix, sock)| {
+                            render_socket_row(this, ix, sock, total_width, offset_x, cx)
+                        })
                         .collect()
                 },
             )
@@ -658,156 +873,36 @@ fn render_socket_rows(app: &RtopApp, cx: &mut Context<RtopApp>) -> Div {
 }
 
 fn render_socket_row(
+    app: &RtopApp,
     ix: usize,
     sock: &SystemSocketInfo,
+    total_width: Pixels,
     offset_x: Pixels,
     cx: &mut Context<RtopApp>,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let mono = theme.mono_font_family.clone();
     let pid = sock.pid;
     let row_bg = if ix % 2 == 1 {
         theme.table_even
     } else {
         theme.transparent
     };
-    let proto_color = if sock.proto.is_tcp() {
-        theme.blue
-    } else {
-        theme.cyan
-    };
-    let state_color = match sock.state {
-        SocketState::Listen => theme.green,
-        SocketState::Established => theme.blue,
-        SocketState::TimeWait
-        | SocketState::CloseWait
-        | SocketState::FinWait1
-        | SocketState::FinWait2
-        | SocketState::Closing
-        | SocketState::LastAck
-        | SocketState::SynSent
-        | SocketState::SynReceived => theme.yellow,
-        SocketState::Closed | SocketState::Bound => theme.muted_foreground,
-    };
-    let traffic_text = if sock.rx_bytes > 0 || sock.tx_bytes > 0 {
-        format!(
-            "↓{} · ↑{}",
-            format_bytes(sock.rx_bytes),
-            format_bytes(sock.tx_bytes)
-        )
-    } else {
-        "-".to_string()
-    };
-    let proc_label = if sock.process_name.is_empty() {
-        format!("PID {pid}")
-    } else {
-        format!("{} ↗", sock.process_name)
-    };
-    let user_label = if sock.user.is_empty() {
-        "-".to_string()
-    } else {
-        sock.user.clone()
-    };
+    let row_border = theme.table_row_border.opacity(0.45);
+    let hover_bg = theme.table_hover;
 
-    let cells = h_flex()
+    let mut cells = h_flex()
         .h_full()
-        .w(SOCK_TOTAL_W)
+        .w(total_width)
         .min_w_full()
         .flex_shrink_0()
         .items_center()
         .ml(offset_x)
-        .px_1p5()
-        .child(
-            div()
-                .w(SOCK_COL_PROTO_W)
-                .flex_shrink_0()
-                .px_1p5()
-                .truncate()
-                .text_xs()
-                .font_semibold()
-                .font_family(mono.clone())
-                .text_color(proto_color)
-                .child(sock.proto.label()),
-        )
-        .child(
-            div()
-                .w(SOCK_COL_STATE_W)
-                .flex_shrink_0()
-                .px_1p5()
-                .truncate()
-                .text_xs()
-                .font_medium()
-                .font_family(mono.clone())
-                .text_color(state_color)
-                .child(sock.state.label()),
-        )
-        .child(
-            div()
-                .w(SOCK_COL_LOCAL_W)
-                .flex_shrink_0()
-                .px_1p5()
-                .truncate()
-                .text_xs()
-                .font_family(mono.clone())
-                .text_color(theme.foreground)
-                .child(sock.local_endpoint()),
-        )
-        .child(
-            div()
-                .w(SOCK_COL_REMOTE_W)
-                .flex_shrink_0()
-                .px_1p5()
-                .truncate()
-                .text_xs()
-                .font_family(mono.clone())
-                .text_color(theme.muted_foreground)
-                .child(sock.remote_endpoint()),
-        )
-        .child(
-            div()
-                .w(SOCK_COL_PROC_W)
-                .flex_shrink_0()
-                .px_1p5()
-                .truncate()
-                .text_xs()
-                .font_medium()
-                .text_color(theme.blue)
-                .child(proc_label),
-        )
-        .child(
-            div()
-                .w(SOCK_COL_PID_W)
-                .flex_shrink_0()
-                .px_1p5()
-                .truncate()
-                .text_right()
-                .text_xs()
-                .font_family(mono.clone())
-                .text_color(theme.muted_foreground)
-                .child(pid.to_string()),
-        )
-        .child(
-            div()
-                .w(SOCK_COL_USER_W)
-                .flex_shrink_0()
-                .px_1p5()
-                .truncate()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(user_label),
-        )
-        .child(
-            div()
-                .w(SOCK_COL_TRAFFIC_W)
-                .flex_shrink_0()
-                .px_1p5()
-                .truncate()
-                .text_right()
-                .text_xs()
-                .font_family(mono)
-                .text_color(theme.muted_foreground)
-                .child(traffic_text),
-        );
+        .px_1p5();
+
+    for &col in &SocketColumn::ALL {
+        let width = app.socket_column_width(col);
+        cells = cells.child(col.render_cell(sock, width, cx));
+    }
 
     h_flex()
         .id(("sock-row", ix))
@@ -818,9 +913,9 @@ fn render_socket_row(
         .items_center()
         .bg(row_bg)
         .border_b_1()
-        .border_color(theme.table_row_border.opacity(0.45))
+        .border_color(row_border)
         .cursor_pointer()
-        .hover(|el| el.bg(theme.table_hover))
+        .hover(move |el| el.bg(hover_bg))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.inspect_process(pid, cx);
         }))
