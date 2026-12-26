@@ -227,7 +227,10 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "==> Ad-hoc signing ${APP_BUNDLE}..."
-codesign --force --deep --sign - "${APP_BUNDLE}"
+DESIGNATED_REQ="designated => identifier \"${BUNDLE_ID}\""
+
+echo "==> Ad-hoc signing ${APP_BUNDLE} (fixed designated requirement)..."
+codesign --force --deep --sign - --requirements "=${DESIGNATED_REQ}" "${APP_BUNDLE}"
+codesign --verify --deep --strict "${APP_BUNDLE}"
 
 echo "==> Packaged successfully: ${APP_BUNDLE}"
